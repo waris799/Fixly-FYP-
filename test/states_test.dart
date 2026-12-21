@@ -31,7 +31,7 @@ void main() {
     expect(find.textContaining("device's location"), findsOneWidget);
     await tester.tap(find.text('Only this time'));
     await tester.pumpAndSettle();
-    expect(find.text('Ready to drive'), findsOneWidget);
+    expect(find.text('Dashcam preview'), findsWidgets);
   });
 
   testWidgets('denying permission reaches recovery screen', (tester) async {
@@ -51,7 +51,7 @@ void main() {
       ('Offline ready', "You're offline"),
       ('Camera error', 'Dashcam unavailable'),
       // Last: ending the live session lands on the summary, not back here.
-      ('Live offline', 'Offline · saving on device'),
+      ('Live offline', 'Detection not yet available'),
     ]) {
       await tester.scrollUntilVisible(
         find.text(chip),
@@ -79,8 +79,8 @@ void main() {
     await tester.pumpWidget(wrap(const DashcamOfflineReadyScreen()));
     await tester.tap(find.text('Start detection'));
     await tester.pumpAndSettle();
-    expect(find.text('Offline · saving on device'), findsOneWidget);
-    expect(find.text('In queue'), findsOneWidget);
+    expect(find.text('Detection not yet available'), findsOneWidget);
+    expect(find.textContaining('nothing is being recorded'), findsOneWidget);
   });
 
   testWidgets('photo review reaches no-detection with manual option', (

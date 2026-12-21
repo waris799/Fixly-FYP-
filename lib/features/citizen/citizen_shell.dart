@@ -173,12 +173,12 @@ class CitizenHomeScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        'Automatically detect and save potholes with GPS.',
+                        'Preview only — automatic detection is not yet available.',
                         style: TextStyle(color: Color(0xFFD1E2D6)),
                       ),
                       const SizedBox(height: 20),
                       PrimaryButton(
-                        label: 'Start dashcam',
+                        label: 'Preview dashcam',
                         icon: Icons.add_road,
                         onPressed: () {
                           // Dashcam detection is still mock and does
