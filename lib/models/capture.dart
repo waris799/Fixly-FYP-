@@ -26,7 +26,7 @@ class CapturedImage {
   final CaptureSource source;
 
   /// Category suggested by on-device detection, when available.
-  /// Mock detection for now; the citizen confirms or changes it on
-  /// the review screen.
+  /// Detection is not wired on this branch, so this stays null and
+  /// the citizen selects the category on the review screen.
   final String? category;
 }

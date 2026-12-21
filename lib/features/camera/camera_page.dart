@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:camera/camera.dart';
@@ -8,7 +7,6 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/theme.dart';
 import '../../models/capture.dart';
-import '../../services/report_service.dart';
 import '../../widgets/fixly_widgets.dart';
 
 export '../../models/capture.dart' show CaptureSource, CapturedImage;
@@ -45,8 +43,8 @@ Future<CameraController> _openRearCamera() async {
 /// Falls back to the road placeholder (with the reason underneath)
 /// when the camera cannot start, so the dashcam interface states
 /// still render on devices/emulators without a usable camera.
-/// Detection overlays are drawn by the caller; detection itself is
-/// still mock until the on-device model is wired.
+/// Automatic detection is not wired on this branch, so no
+/// detection overlay is drawn over the preview.
 class LiveCameraPreview extends StatefulWidget {
   const LiveCameraPreview({super.key, this.height = 340});
 
@@ -216,143 +214,17 @@ class TargetReticlePainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-class DetectedObject {
-  const DetectedObject({
-    required this.label,
-    required this.confidence,
-    required this.normalizedRect,
-    required this.color,
-  });
-
-  final String label;
-  final double confidence;
-  final Rect normalizedRect; // Relative coordinates (0.0 to 1.0)
-  final Color color;
-}
-
-class ObjectDetectionPainter extends CustomPainter {
-  ObjectDetectionPainter({required this.objects});
-
-  final List<DetectedObject> objects;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    for (final obj in objects) {
-      final rect = Rect.fromLTRB(
-        obj.normalizedRect.left * size.width,
-        obj.normalizedRect.top * size.height,
-        obj.normalizedRect.right * size.width,
-        obj.normalizedRect.bottom * size.height,
-      );
-
-      final fillPaint = Paint()
-        ..color = obj.color.withValues(alpha: 0.15)
-        ..style = PaintingStyle.fill;
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(rect, const Radius.circular(8)),
-        fillPaint,
-      );
-
-      final borderPaint = Paint()
-        ..color = obj.color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.2;
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(rect, const Radius.circular(8)),
-        borderPaint,
-      );
-
-      final cornerPaint = Paint()
-        ..color = obj.color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 4.0
-        ..strokeCap = StrokeCap.round;
-
-      const cornerLen = 14.0;
-      canvas.drawLine(
-        rect.topLeft,
-        rect.topLeft + const Offset(cornerLen, 0),
-        cornerPaint,
-      );
-      canvas.drawLine(
-        rect.topLeft,
-        rect.topLeft + const Offset(0, cornerLen),
-        cornerPaint,
-      );
-      canvas.drawLine(
-        rect.topRight,
-        rect.topRight + const Offset(-cornerLen, 0),
-        cornerPaint,
-      );
-      canvas.drawLine(
-        rect.topRight,
-        rect.topRight + const Offset(0, cornerLen),
-        cornerPaint,
-      );
-      canvas.drawLine(
-        rect.bottomLeft,
-        rect.bottomLeft + const Offset(cornerLen, 0),
-        cornerPaint,
-      );
-      canvas.drawLine(
-        rect.bottomLeft,
-        rect.bottomLeft + const Offset(0, -cornerLen),
-        cornerPaint,
-      );
-      canvas.drawLine(
-        rect.bottomRight,
-        rect.bottomRight + const Offset(-cornerLen, 0),
-        cornerPaint,
-      );
-      canvas.drawLine(
-        rect.bottomRight,
-        rect.bottomRight + const Offset(0, -cornerLen),
-        cornerPaint,
-      );
-
-      final textSpan = TextSpan(
-        text: ' ${obj.label} ${(obj.confidence * 100).toInt()}% ',
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 11,
-          fontWeight: FontWeight.bold,
-        ),
-      );
-      final textPainter = TextPainter(
-        text: textSpan,
-        textDirection: TextDirection.ltr,
-      )..layout();
-
-      final labelHeight = textPainter.height + 6;
-      final labelWidth = textPainter.width + 10;
-      final labelTop = (rect.top - labelHeight).clamp(
-        0.0,
-        size.height - labelHeight,
-      );
-      final labelLeft = rect.left.clamp(0.0, size.width - labelWidth);
-
-      final labelRect = RRect.fromRectAndRadius(
-        Rect.fromLTWH(labelLeft, labelTop, labelWidth, labelHeight),
-        const Radius.circular(6),
-      );
-      final labelBgPaint = Paint()..color = obj.color;
-      canvas.drawRRect(labelRect, labelBgPaint);
-
-      textPainter.paint(canvas, Offset(labelLeft + 5, labelTop + 3));
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant ObjectDetectionPainter oldDelegate) => true;
-}
-
 /// Real camera capture page (team repo): photo mode, gallery pick,
-/// and dashcam video mode with mock detection overlay.
+/// and dashcam video mode.
 ///
 /// A captured/picked image is handed to [onCaptured]; the photo
-/// report flow then shows the AI review screen. Detection boxes are
-/// simulated until the on-device model is wired; the suggested
-/// category is only passed on when it is a real report category.
+/// report flow then shows the review screen, where the citizen
+/// selects the category. Automatic detection is not wired on this
+/// branch: no detection boxes, labels or suggested category are
+/// produced here, and the dashcam badge says so plainly. The
+/// proven on-device model path lives on the apk-tflite-build
+/// branch; it needs its model asset and native dependencies
+/// before it can be wired in honestly.
 class CameraPage extends StatefulWidget {
   const CameraPage({
     super.key,
@@ -374,8 +246,6 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   bool _isRecording = false;
   late bool _isDashcamMode;
   String? _error;
-  List<DetectedObject> _detectedObjects = [];
-  Timer? _detectionTimer;
 
   @override
   void initState() {
@@ -406,8 +276,6 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         _error = null;
       });
 
-      _startDetectionSimulation();
-
       if (_isDashcamMode) {
         await _startRecording();
       }
@@ -418,60 +286,6 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         _loading = false;
       });
     }
-  }
-
-  /// Mock detection until the YOLO model is wired on device. Labels
-  /// stay within the real report categories so the review screen can
-  /// preselect the suggestion.
-  void _startDetectionSimulation() {
-    _detectionTimer?.cancel();
-    _detectionTimer = Timer.periodic(const Duration(milliseconds: 1400), (
-      timer,
-    ) {
-      if (!mounted) return;
-      if (!_isDashcamMode && !_isRecording) {
-        if (_detectedObjects.isNotEmpty) {
-          setState(() => _detectedObjects = []);
-        }
-        return;
-      }
-
-      final step = timer.tick % 3;
-      setState(() {
-        _detectedObjects = switch (step) {
-          0 => const [
-            DetectedObject(
-              label: 'Pothole',
-              confidence: 0.94,
-              normalizedRect: Rect.fromLTWH(0.24, 0.44, 0.48, 0.28),
-              color: FixlyColors.lime,
-            ),
-          ],
-          1 => const [
-            DetectedObject(
-              label: 'Pothole',
-              confidence: 0.96,
-              normalizedRect: Rect.fromLTWH(0.26, 0.40, 0.46, 0.30),
-              color: FixlyColors.lime,
-            ),
-          ],
-          _ => const [
-            DetectedObject(
-              label: 'Pothole',
-              confidence: 0.88,
-              normalizedRect: Rect.fromLTWH(0.20, 0.35, 0.50, 0.25),
-              color: Colors.amberAccent,
-            ),
-          ],
-        };
-      });
-    });
-  }
-
-  String? get _suggestedCategory {
-    if (_detectedObjects.isEmpty) return null;
-    final label = _detectedObjects.first.label;
-    return reportCategories.contains(label) ? label : null;
   }
 
   Future<void> _startRecording() async {
@@ -502,11 +316,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       if (!mounted) return;
       setState(() => _isRecording = false);
       widget.onCaptured(
-        CapturedImage(
-          File(file.path),
-          CaptureSource.dashcam,
-          category: _suggestedCategory,
-        ),
+        CapturedImage(File(file.path), CaptureSource.dashcam),
       );
     } catch (e) {
       if (mounted) {
@@ -555,7 +365,6 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         CapturedImage(
           File(photo.path),
           _isDashcamMode ? CaptureSource.dashcam : CaptureSource.camera,
-          category: _suggestedCategory,
         ),
       );
     } catch (e) {
@@ -592,7 +401,6 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    _detectionTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _controller?.dispose();
     super.dispose();
@@ -717,16 +525,6 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                   child: CustomPaint(painter: TargetReticlePainter()),
                 ),
 
-                // Mock detection bounding-box overlay (dashcam mode)
-                if (_detectedObjects.isNotEmpty)
-                  Positioned.fill(
-                    child: CustomPaint(
-                      painter: ObjectDetectionPainter(
-                        objects: _detectedObjects,
-                      ),
-                    ),
-                  ),
-
                 // Live dashcam indicator badge
                 if (_isRecording)
                   Positioned(
@@ -773,7 +571,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: const Text(
-                              'Auto Detection',
+                              'Detection not yet available',
                               style: TextStyle(
                                 color: FixlyColors.dark,
                                 fontWeight: FontWeight.bold,
@@ -796,9 +594,12 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
-                  'Center the issue in the frame',
-                  style: TextStyle(
+                Text(
+                  _isDashcamMode
+                      ? 'Recording only — automatic detection is not '
+                            'yet available'
+                      : 'Center the issue in the frame',
+                  style: const TextStyle(
                     color: Color(0xFFD1E2D6),
                     fontSize: 15,
                     fontWeight: FontWeight.w600,

@@ -239,9 +239,10 @@ class CitizenHomeScreen extends StatelessWidget {
                         label: 'Preview dashcam',
                         icon: Icons.add_road,
                         onPressed: () {
-                          // Dashcam detection is still mock and does
-                          // not create Firestore reports yet; in the
-                          // live app the preview is the real camera.
+                          // Automatic dashcam detection is not
+                          // wired yet and creates no Firestore
+                          // reports; in the live app the preview is
+                          // the real camera, recording only.
                           Navigator.of(context).push(
                             MaterialPageRoute<void>(
                               builder: (_) => CameraPermissionScreen(
