@@ -416,7 +416,11 @@ service cloud.firestore {
     }
 
     match /reports/{reportId} {
-      allow get, list: if canReadReport();
+      // Absent-doc get allowed for signed-in users so the offline
+      // outbox transaction can create-if-absent / reconcile retries
+      // (get on a missing doc reveals nothing).
+      allow get: if (signedIn() && resource == null) || canReadReport();
+      allow list: if canReadReport();
       allow create: if canCreateReport();
       allow update: if canUpdateReport();
       allow delete: if activeRole(caller(), ['admin']);

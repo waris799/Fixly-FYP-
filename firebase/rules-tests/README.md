@@ -21,7 +21,15 @@ java -jar cloud-firestore-emulator-v1.19.8.jar \
 NO_PROXY=localhost FIRESTORE_EMULATOR_HOST=localhost:18085 npm test
 ```
 
-Expected: `RESULT: 132 passed, 0 failed, 132 total`, with no
+Expected: `RESULT: 134 passed, 0 failed, 134 total`, with no
 "maximum of 1000 expressions" errors in the output (a deny case
 passing only because evaluation blew the expression limit is a bug,
 not a pass — grep the output for `1000`).
+
+Absent-doc get: signed-in users may `get` a non-existent report
+(outbox create-if-absent/reconcile); unauthenticated absent get is
+denied, existing other-citizen reports stay denied, and list stays
+scoped. Residual: this is an existence oracle — a signed-in user
+probing a guessed report ID can distinguish absent (allowed, empty)
+from existing-but-not-theirs (denied). Report IDs are unguessable
+UUIDs, so risk is accepted; do not use sequential/predictable IDs.

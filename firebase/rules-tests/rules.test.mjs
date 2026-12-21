@@ -444,6 +444,10 @@ allow('employee update report with 12-entry history', (db) =>
 deny('employee forge deep history prefix (entry 10)', (db) =>
   transition(db.empRoads, 'rLongHistory', 'in_progress', 'empRoads', {},
     (h) => h.map((e, i) => (i === 10 ? { ...e, by: 'Forged' } : e))));
+allow('citizen get absent report (outbox reconcile)', (db) =>
+  getDoc(doc(db.citizen1, 'reports', 'rAbsent')));
+deny('unauth get absent report', () =>
+  getDoc(doc(unauth(), 'reports', 'rAbsent')));
 allow('employee append history 19 to cap 20', (db) =>
   transition(db.empRoads, 'rHistory19', 'in_progress', 'empRoads'));
 deny('employee append history at cap 20 to 21', (db) =>
