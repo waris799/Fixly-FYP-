@@ -107,9 +107,16 @@ them there. The very first admin is created once in the Firebase console
   gallery capture with GPS coordinates, live Firestore reports
   (submit → auto-route → assign → repair proof → citizen verify/reopen),
   and an offline submission queue. Configured for fixly-691c0.
-  On-device AI detection is not wired into this build yet: the dashcam
-  is a labelled preview that does not detect or record, and photo
-  reports ask the citizen to confirm the category explicitly.
+  On-device AI detection (merged pothole/garbage/sewage YOLOv8
+  model, downloaded from the `model-v1` release — see above) runs
+  live in the camera and the dashcam session: while driving it
+  auto-captures detections with GPS into the offline queue
+  (cooldown/dedup so one issue queues once), and the stop summary
+  lists each capture's classification, confidence and report id
+  for review/discard before sending. Photo reports get a real
+  AI-suggested category the citizen confirms or changes; when the
+  model cannot run, the app says so and falls back to manual
+  selection — detections are never simulated.
 - **Backend rules**: `firebase/firestore.rules` defines the role/
   department access model. It takes effect once published by someone with
   console/CLI access to fixly-691c0 (see `firebase/README.md`); until

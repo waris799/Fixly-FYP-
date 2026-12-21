@@ -235,7 +235,13 @@ class _LocationPermissionScreenState extends State<LocationPermissionScreen> {
   void _continue() {
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
-        builder: (_) => DashcamReadyScreen(liveCamera: _live),
+        builder: (_) => DashcamReadyScreen(
+          liveCamera: _live,
+          reportService: widget.reportService,
+          profile: widget.profile,
+          locationService: widget.locationService,
+          localStore: widget.localStore,
+        ),
       ),
     );
   }

@@ -1,20 +1,100 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/theme.dart';
+import '../../services/auth_service.dart';
+import '../../services/detection_service.dart';
+import '../../services/local_store.dart';
+import '../../services/location_service.dart';
+import '../../services/report_service.dart';
 import '../../widgets/fixly_widgets.dart';
 import '../camera/camera_page.dart';
+import 'dashcam_session.dart';
 
-/// Dashcam preview: automatic detection is not yet available, so
-/// this screen only shows the camera preview (when [liveCamera])
-/// and says so plainly. No GPS, sync, detection or session state
-/// is claimed, and starting a session is disabled.
+/// Dashcam entry: explains the session and starts it.
+///
+/// A real session needs the signed-in profile, the report service
+/// and the on-device queue ([localStore]) so every auto-capture
+/// lands in the offline stack with a stable report id. Without
+/// them (interface-state/screenshot mode) this stays the honest
+/// preview: nothing detects, records or reports.
 class DashcamReadyScreen extends StatelessWidget {
-  const DashcamReadyScreen({super.key, this.liveCamera = false});
+  const DashcamReadyScreen({
+    super.key,
+    this.liveCamera = false,
+    this.reportService,
+    this.profile,
+    this.locationService,
+    this.localStore,
+  });
 
   final bool liveCamera;
+  final ReportService? reportService;
+  final AuthUserProfile? profile;
+  final LocationService? locationService;
+  final LocalStore? localStore;
+
+  bool get _canRun =>
+      reportService != null && profile != null && localStore != null;
 
   @override
   Widget build(BuildContext context) {
+    if (!_canRun) return _preview(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Dashcam')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            const SectionHeader(
+              title: 'Dashcam detection',
+              subtitle:
+                  'Fixly watches the road with the on-device model '
+                  'while you drive. Detected potholes, garbage and '
+                  'sewage are captured automatically with GPS and '
+                  'queued on this phone — review the stack when '
+                  'you stop, then send.',
+            ),
+            const SizedBox(height: 24),
+            const LiveCameraPreview(height: 220),
+            const SizedBox(height: 20),
+            const InfoBanner(
+              title: 'Before you drive',
+              body:
+                  'Mount the phone with a clear view of the road, '
+                  'start the session, then leave the controls alone '
+                  'until you park. Captures queue offline and sync '
+                  'when you send them or reconnect.',
+              icon: Icons.directions_car_outlined,
+            ),
+            const SizedBox(height: 28),
+            PrimaryButton(
+              label: 'Start dashcam session',
+              icon: Icons.play_arrow,
+              onPressed: () {
+                Navigator.of(context).pushReplacement(
+                  MaterialPageRoute<void>(
+                    builder: (_) => DashcamLiveScreen(
+                      reportService: reportService,
+                      profile: profile,
+                      locationService: locationService,
+                      localStore: localStore,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _preview(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Dashcam preview')),
       body: SafeArea(
@@ -54,24 +134,526 @@ class DashcamReadyScreen extends StatelessWidget {
   }
 }
 
-/// Dashcam session preview. Detection is not wired yet, so there
-/// is no live indicator, timer, detection box, counter or GPS/sync
-/// claim — only the camera preview and an honest notice.
-class DashcamLiveScreen extends StatelessWidget {
+/// Live dashcam session: throttled on-device inference on the
+/// camera frame stream, real detection boxes only, auto-capture
+/// into the offline queue with cooldown/dedup, live GPS, and a
+/// stop summary. Without live services this is the interface-state
+/// preview and claims nothing.
+class DashcamLiveScreen extends StatefulWidget {
   const DashcamLiveScreen({
     super.key,
     this.offline = false,
     this.liveCamera = false,
+    this.reportService,
+    this.profile,
+    this.locationService,
+    this.localStore,
   });
 
-  /// Kept for the offline preview state; nothing is queued either way.
+  /// Interface-state offline preview flag.
   final bool offline;
 
-  /// Real camera preview instead of the road placeholder.
+  /// Real camera preview instead of the road placeholder (preview).
   final bool liveCamera;
+
+  final ReportService? reportService;
+  final AuthUserProfile? profile;
+  final LocationService? locationService;
+  final LocalStore? localStore;
+
+  bool get canRun =>
+      reportService != null && profile != null && localStore != null;
+
+  @override
+  State<DashcamLiveScreen> createState() => _DashcamLiveScreenState();
+}
+
+class _DashcamLiveScreenState extends State<DashcamLiveScreen>
+    with WidgetsBindingObserver {
+  final DetectionService _detection = DetectionService.shared;
+  final DashcamCaptureGate _gate = DashcamCaptureGate();
+
+  CameraController? _controller;
+  String? _error;
+  bool _starting = false;
+  bool _stopping = false;
+  bool _streaming = false;
+  bool _detecting = false;
+  bool _queueing = false;
+  DateTime _lastInference = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime? _lastDetectionAt;
+  bool? _detectionAvailable;
+  int? _latencyMs;
+  List<DetectedObject> _objects = [];
+  String _status = 'Watching the road…';
+  GeoFix? _fix;
+  StreamSubscription<GeoFix>? _gpsSub;
+  Timer? _ticker;
+  DateTime? _startedAt;
+  Duration _elapsed = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.canRun) return;
+    WidgetsBinding.instance.addObserver(this);
+    _startedAt = DateTime.now();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || _startedAt == null) return;
+      setState(() {
+        _elapsed = DateTime.now().difference(_startedAt!);
+        // Boxes older than a few seconds are stale, not live.
+        if (_lastDetectionAt != null &&
+            DateTime.now().difference(_lastDetectionAt!) >
+                const Duration(seconds: 3)) {
+          _objects = [];
+        }
+      });
+    });
+    final location = widget.locationService;
+    if (location != null) {
+      _gpsSub = location.watchFixes().listen((fix) {
+        if (mounted) setState(() => _fix = fix);
+      }, onError: (_) {});
+      // Seed with a one-shot fix so early captures have coordinates
+      // before the stream's first position arrives.
+      location.currentFix().then((fix) {
+        if (mounted && fix != null && _fix == null) {
+          setState(() => _fix = fix);
+        }
+      }).ignore();
+    }
+    _startCamera();
+  }
+
+  Future<void> _startCamera() async {
+    if (_starting || _stopping) return;
+    _starting = true;
+    try {
+      final camera = await openRearCamera();
+      if (!mounted || _stopping) {
+        await camera.dispose();
+        return;
+      }
+      final previous = _controller;
+      setState(() {
+        _controller = camera;
+        _error = null;
+      });
+      await previous?.dispose();
+      await _startStream(camera);
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _error = e is StateError ? e.message : 'Camera unavailable: $e',
+        );
+      }
+    } finally {
+      _starting = false;
+    }
+  }
+
+  Future<void> _startStream(CameraController camera) async {
+    if (_streaming) return;
+    try {
+      await camera.startImageStream(_onFrame);
+      _streaming = true;
+    } catch (e) {
+      if (mounted) {
+        setState(() => _status = 'Camera stream unavailable: $e');
+      }
+    }
+  }
+
+  Future<void> _stopStream() async {
+    final camera = _controller;
+    if (!_streaming || camera == null) return;
+    _streaming = false;
+    try {
+      await camera.stopImageStream();
+    } catch (_) {}
+  }
+
+  void _onFrame(CameraImage frame) {
+    final now = DateTime.now();
+    // Throttled, single-flight inference: at most one run per
+    // 800 ms, never overlapping. Frames in between are dropped,
+    // which is the right trade while driving.
+    if (_detecting ||
+        _stopping ||
+        now.difference(_lastInference) < const Duration(milliseconds: 800)) {
+      return;
+    }
+    _detecting = true;
+    _lastInference = now;
+    final camera = _controller;
+    _detection
+        .detectCameraFrame(
+          frame,
+          sensorOrientation: camera?.description.sensorOrientation ?? 0,
+        )
+        .then((frameDetection) async {
+          if (!mounted || _stopping) return;
+          final result = frameDetection.result;
+          setState(() {
+            _detectionAvailable = result.available;
+            _latencyMs = result.available ? result.latencyMs : null;
+            _objects = result.available
+                ? result.detections.map(DetectedObject.fromDetection).toList()
+                : [];
+            if (result.available && result.detections.isNotEmpty) {
+              _lastDetectionAt = DateTime.now();
+            }
+          });
+          final best = result.best;
+          if (best != null && frameDetection.jpegBytes != null) {
+            await _maybeCapture(best, frameDetection.jpegBytes!);
+          }
+        })
+        .catchError((Object _) {
+          // Inference failure clears boxes; never keep stale ones.
+          if (mounted) {
+            setState(() {
+              _detectionAvailable = false;
+              _objects = [];
+            });
+          }
+        })
+        .whenComplete(() => _detecting = false);
+  }
+
+  /// GPS fix usable for a capture: present and no older than 30 s
+  /// (at driving speed an older fix is a different place).
+  GeoFix? get _captureFix {
+    final fix = _fix;
+    if (fix == null || fix.capturedAt == null) return fix;
+    return DateTime.now().difference(fix.capturedAt!).abs() <=
+            const Duration(seconds: 30)
+        ? fix
+        : null;
+  }
+
+  Future<void> _maybeCapture(Detection detection, List<int> jpeg) async {
+    if (_queueing || _stopping) return;
+    final now = DateTime.now();
+    final fix = _captureFix;
+    final decision = _gate.check(
+      category: detection.category,
+      now: now,
+      latitude: fix?.latitude,
+      longitude: fix?.longitude,
+    );
+    switch (decision) {
+      case DashcamGateDecision.cooldown:
+        return;
+      case DashcamGateDecision.duplicateNearby:
+        if (mounted) {
+          setState(
+            () => _status =
+                '${detection.category} already captured nearby — skipped',
+          );
+        }
+        return;
+      case DashcamGateDecision.stackFull:
+        if (mounted) {
+          setState(
+            () => _status =
+                'Capture stack full (${_gate.maxCaptures}) — stop to review',
+          );
+        }
+        return;
+      case DashcamGateDecision.accepted:
+        break;
+    }
+    _queueing = true;
+    final id = const Uuid().v4();
+    String? evidencePath;
+    try {
+      final store = widget.localStore!;
+      final profile = widget.profile!;
+      // Evidence JPEG of the exact frame that produced the
+      // detection, retained on device; its hash goes in the report.
+      final tempDir = await Directory.systemTemp.createTemp('fixly-dashcam');
+      final tempFile = File('${tempDir.path}/$id.jpg');
+      await tempFile.writeAsBytes(jpeg, flush: true);
+      evidencePath = await store.retainEvidence(tempFile.path, id);
+      final photoHash = await store.hashEvidence(evidencePath);
+      await tempDir.delete(recursive: true).catchError((_) => tempDir);
+
+      String? reverseLocality;
+      if (fix != null && widget.locationService != null) {
+        reverseLocality = await widget.locationService!
+            .reverseLocality(fix.latitude, fix.longitude)
+            .timeout(const Duration(seconds: 3), onTimeout: () => null);
+      }
+      final fixWithLocality = fix == null
+          ? null
+          : GeoFix(
+              latitude: fix.latitude,
+              longitude: fix.longitude,
+              accuracyM: fix.accuracyM,
+              capturedAt: fix.capturedAt,
+              isMocked: fix.isMocked,
+              reverseLocality: reverseLocality,
+            );
+      final resolved = resolveLocality(
+        citizenLocality: '',
+        fix: fixWithLocality,
+        fromGallery: false,
+        now: now,
+      );
+      final locality = resolved.locality.isNotEmpty
+          ? resolved.locality
+          : fix != null
+          ? '${fix.latitude.toStringAsFixed(5)}, '
+                '${fix.longitude.toStringAsFixed(5)}'
+          : 'Location unavailable (dashcam)';
+      await store.enqueue(
+        id: id,
+        citizenId: profile.uid,
+        citizenName: profile.name.trim().isEmpty ? 'Citizen' : profile.name,
+        category: detection.category,
+        locality: locality,
+        description:
+            'Auto-detected by dashcam: ${detection.label} at '
+            '${(detection.confidence * 100).round()}% confidence.',
+        source: 'dashcam',
+        latitude: fix?.latitude,
+        longitude: fix?.longitude,
+        gpsAccuracyM: fix?.accuracyM,
+        gpsCapturedAt: fix?.capturedAt,
+        gpsMocked: fix?.isMocked ?? false,
+        localityVerified: resolved.verified,
+        localitySource: resolved.source,
+        gpsFlags: fix == null ? const ['no-gps'] : fix.flagsAt(now),
+        photoHash: photoHash,
+        evidencePath: evidencePath,
+      );
+      final record = DashcamCaptureRecord(
+        id: id,
+        category: detection.category,
+        label: detection.label,
+        confidence: detection.confidence,
+        capturedAt: now,
+        latitude: fix?.latitude,
+        longitude: fix?.longitude,
+        gpsAccuracyM: fix?.accuracyM,
+        locality: reverseLocality,
+        evidencePath: evidencePath,
+      );
+      _gate.record(record);
+      if (mounted) {
+        setState(
+          () => _status =
+              'Queued ${record.category} ${record.confidenceLabel} · '
+              '#${record.shortId}',
+        );
+      }
+    } catch (e) {
+      // Not recorded in the gate: the same issue may be captured
+      // again on a later frame instead of being suppressed.
+      if (evidencePath != null) {
+        await File(
+          evidencePath,
+        ).delete().catchError((_) => File(evidencePath!));
+      }
+      if (mounted) {
+        setState(() => _status = 'Could not queue capture: $e');
+      }
+    } finally {
+      _queueing = false;
+    }
+  }
+
+  Future<void> _endSession() async {
+    if (_stopping) return;
+    _stopping = true;
+    await _stopStream();
+    await _gpsSub?.cancel();
+    _ticker?.cancel();
+    final camera = _controller;
+    _controller = null;
+    await camera?.dispose();
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => DashcamSummaryScreen(
+          captures: _gate.accepted,
+          elapsed: _elapsed,
+          reportService: widget.reportService,
+          profile: widget.profile,
+          localStore: widget.localStore,
+        ),
+      ),
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!widget.canRun || _stopping) return;
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused) {
+      final camera = _controller;
+      _controller = null;
+      _streaming = false;
+      _objects = [];
+      camera?.dispose();
+      if (mounted) setState(() => _status = 'Paused — app in background');
+    } else if (state == AppLifecycleState.resumed) {
+      _startCamera();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (widget.canRun) WidgetsBinding.instance.removeObserver(this);
+    _ticker?.cancel();
+    _gpsSub?.cancel();
+    _controller?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.canRun) return _preview(context);
+    final camera = _controller;
+    final fix = _fix;
+    return Scaffold(
+      backgroundColor: FixlyColors.dark,
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.fiber_manual_record,
+                  color: Colors.redAccent,
+                  size: 18,
+                ),
+                const SizedBox(width: 8),
+                const Text(
+                  'Dashcam session',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  formatSessionElapsed(_elapsed),
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            if (_error != null)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const RoadPlaceholder(height: 340, borderRadius: 24),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Camera unavailable: $_error',
+                    style: const TextStyle(color: Color(0xFFD1E2D6)),
+                  ),
+                  const SizedBox(height: 12),
+                  PrimaryButton(
+                    label: 'Try again',
+                    icon: Icons.refresh,
+                    onPressed: _startCamera,
+                  ),
+                ],
+              )
+            else if (camera != null && camera.value.isInitialized)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(24),
+                child: AspectRatio(
+                  aspectRatio: 1 / camera.value.aspectRatio,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      CameraPreview(camera),
+                      if (_objects.isNotEmpty)
+                        CustomPaint(
+                          painter: ObjectDetectionPainter(objects: _objects),
+                        ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              const RoadPlaceholder(height: 340, borderRadius: 24),
+            const SizedBox(height: 16),
+            Text(
+              _detectionAvailable == null
+                  ? 'Starting on-device detection…'
+                  : _detectionAvailable!
+                  ? 'AI detection on (${_detection.backend})'
+                        '${_latencyMs == null ? '' : ' · ${_latencyMs}ms'}'
+                  : 'AI model unavailable — nothing will be captured. '
+                        'End the session and use a photo report.',
+              style: const TextStyle(color: Color(0xFFD1E2D6), fontSize: 14),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              fix == null
+                  ? 'GPS: waiting for a fix — captures will be marked '
+                        'GPS unavailable'
+                  : 'GPS: ${fix.label}${fix.isMocked ? ' · mock location flagged' : ''}',
+              style: const TextStyle(color: Color(0xFFD1E2D6), fontSize: 14),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Captured this session: ${_gate.count}'
+              '${_gate.isFull ? ' (stack full)' : ''}',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              _status,
+              style: const TextStyle(color: Color(0xFFD1E2D6), fontSize: 14),
+            ),
+            if (_gate.accepted.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              for (final capture in _gate.accepted.reversed.take(3))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    '${capture.category} ${capture.confidenceLabel} · '
+                    '#${capture.shortId} · ${capture.locationLabel}',
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                  ),
+                ),
+            ],
+            const SizedBox(height: 24),
+            PrimaryButton(
+              label: 'End session',
+              icon: Icons.stop,
+              onPressed: _stopping ? null : _endSession,
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'Use controls only while parked.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Color(0xFFD1E2D6)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _preview(BuildContext context) {
     return Scaffold(
       backgroundColor: FixlyColors.dark,
       body: SafeArea(
@@ -97,7 +679,7 @@ class DashcamLiveScreen extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              offline
+              widget.offline
                   ? 'Offline preview — nothing is being recorded, '
                         'detected or queued.'
                   : 'Preview only — nothing is being recorded or '
@@ -105,7 +687,7 @@ class DashcamLiveScreen extends StatelessWidget {
               style: const TextStyle(fontSize: 16, color: Color(0xFFD1E2D6)),
             ),
             const SizedBox(height: 24),
-            if (liveCamera)
+            if (widget.liveCamera)
               const LiveCameraPreview(height: 340)
             else
               const RoadPlaceholder(height: 340, borderRadius: 24),
@@ -134,12 +716,156 @@ class DashcamLiveScreen extends StatelessWidget {
   }
 }
 
-/// Summary after leaving the dashcam preview: nothing was recorded.
-class DashcamSummaryScreen extends StatelessWidget {
-  const DashcamSummaryScreen({super.key});
+/// Summary after a dashcam session: every auto-capture with its
+/// classification, confidence, report id and GPS, queued on the
+/// device until sent. False positives can be discarded here before
+/// anything reaches a department.
+class DashcamSummaryScreen extends StatefulWidget {
+  const DashcamSummaryScreen({
+    super.key,
+    this.captures = const [],
+    this.elapsed,
+    this.reportService,
+    this.profile,
+    this.localStore,
+  });
+
+  final List<DashcamCaptureRecord> captures;
+  final Duration? elapsed;
+  final ReportService? reportService;
+  final AuthUserProfile? profile;
+  final LocalStore? localStore;
+
+  @override
+  State<DashcamSummaryScreen> createState() => _DashcamSummaryScreenState();
+}
+
+class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
+  final Set<String> _discarded = {};
+  bool _sending = false;
+  String? _message;
+
+  bool get _live => widget.localStore != null;
+
+  PendingReport? _pendingFor(String id) {
+    final store = widget.localStore;
+    if (store == null) return null;
+    for (final report in store.pendingReports) {
+      if (report.id == id) return report;
+    }
+    return null;
+  }
+
+  String _stateLabel(DashcamCaptureRecord capture) {
+    if (_discarded.contains(capture.id)) return 'Discarded';
+    final pending = _pendingFor(capture.id);
+    if (pending == null) return 'Sent';
+    return pending.isTerminal ? 'Failed — retry from Reports' : 'Queued';
+  }
+
+  Future<void> _discard(DashcamCaptureRecord capture) async {
+    await widget.localStore?.removePending(capture.id);
+    final evidence = capture.evidencePath;
+    if (evidence != null) {
+      await File(evidence).delete().catchError((_) => File(evidence));
+    }
+    if (mounted) setState(() => _discarded.add(capture.id));
+  }
+
+  Future<void> _sendQueued() async {
+    final store = widget.localStore;
+    final service = widget.reportService;
+    final profile = widget.profile;
+    if (store == null || service == null || profile == null) return;
+    setState(() {
+      _sending = true;
+      _message = null;
+    });
+    try {
+      final sent = await store.flushPending(
+        service,
+        citizenId: profile.uid,
+        ignoreBackoff: true,
+      );
+      if (!mounted) return;
+      final stillQueued = widget.captures
+          .where((c) => !_discarded.contains(c.id) && _pendingFor(c.id) != null)
+          .length;
+      setState(
+        () => _message = stillQueued == 0
+            ? 'All captures sent.'
+            : 'Sent $sent report(s). $stillQueued capture(s) still '
+                  'queued — they will sync automatically when you '
+                  'reconnect.',
+      );
+    } catch (e) {
+      if (mounted) setState(() => _message = 'Send failed: $e');
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (!_live) return _previewSummary(context);
+    final queued = widget.captures
+        .where((c) => !_discarded.contains(c.id) && _pendingFor(c.id) != null)
+        .length;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Session summary')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            SectionHeader(
+              title: widget.captures.isEmpty
+                  ? 'No issues detected'
+                  : '${widget.captures.length} capture(s) this session',
+              subtitle:
+                  '${widget.elapsed == null ? '' : 'Session ${formatSessionElapsed(widget.elapsed!)}. '}'
+                  '${widget.captures.isEmpty ? 'The model found nothing above its confidence threshold on this drive.' : 'Queued on this phone until you send them. Discard anything that is not a real issue.'}',
+            ),
+            const SizedBox(height: 20),
+            for (final capture in widget.captures) ...[
+              _CaptureTile(
+                capture: capture,
+                stateLabel: _stateLabel(capture),
+                onDiscard:
+                    _discarded.contains(capture.id) ||
+                        _pendingFor(capture.id) == null
+                    ? null
+                    : () => _discard(capture),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (_message != null) ...[
+              InfoBanner(
+                title: 'Sync',
+                body: _message!,
+                icon: Icons.cloud_upload_outlined,
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (queued > 0)
+              PrimaryButton(
+                label: _sending
+                    ? 'Sending…'
+                    : 'Send $queued queued report(s) now',
+                icon: Icons.send_outlined,
+                onPressed: _sending ? null : _sendQueued,
+              ),
+            const SizedBox(height: 12),
+            SecondaryButton(
+              label: 'Done',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _previewSummary(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Session summary')),
       body: SafeArea(
@@ -159,6 +885,85 @@ class DashcamSummaryScreen extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _CaptureTile extends StatelessWidget {
+  const _CaptureTile({
+    required this.capture,
+    required this.stateLabel,
+    required this.onDiscard,
+  });
+
+  final DashcamCaptureRecord capture;
+  final String stateLabel;
+  final VoidCallback? onDiscard;
+
+  @override
+  Widget build(BuildContext context) {
+    final evidence = capture.evidencePath;
+    final time =
+        '${capture.capturedAt.hour.toString().padLeft(2, '0')}:'
+        '${capture.capturedAt.minute.toString().padLeft(2, '0')}:'
+        '${capture.capturedAt.second.toString().padLeft(2, '0')}';
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: FixlyColors.line),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (evidence != null && File(evidence).existsSync())
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.file(
+                File(evidence),
+                width: 72,
+                height: 72,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const SizedBox(width: 72),
+              ),
+            )
+          else
+            const Icon(Icons.image_not_supported_outlined, size: 40),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${capture.category} · ${capture.confidenceLabel}',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: FixlyColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '#${capture.shortId} · $time · $stateLabel',
+                  style: const TextStyle(fontSize: 13, color: FixlyColors.sub),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  capture.locationLabel,
+                  style: const TextStyle(fontSize: 13, color: FixlyColors.sub),
+                ),
+              ],
+            ),
+          ),
+          if (onDiscard != null)
+            IconButton(
+              tooltip: 'Discard capture',
+              icon: const Icon(Icons.delete_outline),
+              onPressed: onDiscard,
+            ),
+        ],
       ),
     );
   }

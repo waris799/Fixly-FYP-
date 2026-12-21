@@ -230,19 +230,27 @@ class CitizenHomeScreen extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      const Text(
-                        'Preview only — automatic detection is not yet available.',
-                        style: TextStyle(color: Color(0xFFD1E2D6)),
+                      Text(
+                        profile != null && localStore != null
+                            ? 'Auto-detect potholes, garbage and sewage '
+                                  'while you drive. Captures queue on '
+                                  'this phone for your review.'
+                            : 'Preview only — automatic detection is '
+                                  'not yet available.',
+                        style: const TextStyle(color: Color(0xFFD1E2D6)),
                       ),
                       const SizedBox(height: 20),
                       PrimaryButton(
-                        label: 'Preview dashcam',
+                        label: profile != null && localStore != null
+                            ? 'Start dashcam'
+                            : 'Preview dashcam',
                         icon: Icons.add_road,
                         onPressed: () {
-                          // Automatic dashcam detection is not
-                          // wired yet and creates no Firestore
-                          // reports; in the live app the preview is
-                          // the real camera, recording only.
+                          // Camera + location permission gates
+                          // (official system popups), then the
+                          // dashcam session: on-device detection,
+                          // auto-capture into the offline queue,
+                          // summary on stop.
                           Navigator.of(context).push(
                             MaterialPageRoute<void>(
                               builder: (_) => CameraPermissionScreen(

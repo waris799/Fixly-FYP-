@@ -70,6 +70,13 @@ class FakeReports implements ReportService {
 class FakeLocation implements LocationService {
   @override
   Future<GeoFix?> currentFix() async => null;
+
+  @override
+  Stream<GeoFix> watchFixes() => const Stream.empty();
+
+  @override
+  Future<String?> reverseLocality(double latitude, double longitude) async =>
+      null;
 }
 
 class FakeConnectivity implements ConnectivityService {

@@ -133,6 +133,14 @@ class FakeLocationService implements LocationService {
 
   @override
   Future<GeoFix?> currentFix() async => fix;
+
+  @override
+  Stream<GeoFix> watchFixes() =>
+      fix == null ? const Stream.empty() : Stream.value(fix!);
+
+  @override
+  Future<String?> reverseLocality(double latitude, double longitude) async =>
+      fix?.reverseLocality;
 }
 
 class ThrowingPermissionGateway extends FakePermissionGateway {

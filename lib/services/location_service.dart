@@ -64,6 +64,16 @@ abstract class LocationService {
   /// throws: a report without coordinates is still submittable, the
   /// citizen-editable locality text carries the location.
   Future<GeoFix?> currentFix();
+
+  /// Continuous fixes while driving (dashcam session). Fixes carry
+  /// no reverse locality — geocoding every position would be slow
+  /// and wasteful; call [reverseLocality] once per capture.
+  /// Emits nothing (and never throws) when location is unavailable.
+  Stream<GeoFix> watchFixes();
+
+  /// Reverse-geocoded locality for one coordinate pair, or null
+  /// when the geocoder has no answer / is offline. Never throws.
+  Future<String?> reverseLocality(double latitude, double longitude);
 }
 
 /// Real implementation backed by the geolocator plugin.
@@ -78,6 +88,63 @@ class GeolocatorLocationService implements LocationService {
   /// Bounded reverse-geocode wait: a stalled geocoder must not hold
   /// submission; on timeout locality falls back to citizen text.
   final Duration geocodeTimeLimit;
+
+  Future<bool> _permitted() async {
+    if (!await Geolocator.isLocationServiceEnabled()) return false;
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+    return permission == LocationPermission.always ||
+        permission == LocationPermission.whileInUse;
+  }
+
+  @override
+  Stream<GeoFix> watchFixes() async* {
+    try {
+      if (!await _permitted()) return;
+      yield* Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          // A fix every few metres while driving is plenty for
+          // capture coordinates and dedup distance.
+          distanceFilter: 5,
+        ),
+      ).map(
+        (position) => GeoFix(
+          latitude: position.latitude,
+          longitude: position.longitude,
+          accuracyM: position.accuracy,
+          capturedAt: position.timestamp,
+          isMocked: position.isMocked,
+        ),
+      );
+    } catch (_) {
+      // Plugin/permission failure: the session continues and
+      // captures are honestly marked GPS-unavailable.
+      return;
+    }
+  }
+
+  @override
+  Future<String?> reverseLocality(double latitude, double longitude) async {
+    try {
+      final marks = await geo
+          .placemarkFromCoordinates(latitude, longitude)
+          .timeout(geocodeTimeLimit);
+      if (marks.isEmpty) return null;
+      final m = marks.first;
+      return localityFromPlacemarkFields(
+        subLocality: m.subLocality,
+        locality: m.locality,
+        thoroughfare: m.thoroughfare,
+        subAdministrativeArea: m.subAdministrativeArea,
+        administrativeArea: m.administrativeArea,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
 
   @override
   Future<GeoFix?> currentFix() async {
@@ -149,18 +216,13 @@ String? localityFromPlacemarkFields({
   String? administrativeArea,
 }) {
   bool blank(String? value) => value == null || value.trim().isEmpty;
-  final parts =
-      [
-            subLocality,
-            locality,
-            if (blank(subLocality) && blank(locality)) thoroughfare,
-            if (blank(locality)) subAdministrativeArea,
-            if (blank(locality)) administrativeArea,
-          ]
-          .where((e) => !blank(e))
-          .map((e) => e!.trim())
-          .toSet()
-          .toList();
+  final parts = [
+    subLocality,
+    locality,
+    if (blank(subLocality) && blank(locality)) thoroughfare,
+    if (blank(locality)) subAdministrativeArea,
+    if (blank(locality)) administrativeArea,
+  ].where((e) => !blank(e)).map((e) => e!.trim()).toSet().toList();
   return parts.isEmpty ? null : parts.join(', ');
 }
 
