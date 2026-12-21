@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../models/repair_task.dart';
 import '../../models/report.dart';
@@ -464,7 +465,66 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
               child: StatusPill.forReport(_status),
             ),
             const SizedBox(height: 20),
-            const RoadPlaceholder(height: 220),
+            // Exact place card: street address + GPS pin so the
+            // field worker can navigate to the precise spot.
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE6F2E5),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.location_pin, color: Color(0xFF215A42)),
+                      SizedBox(width: 8),
+                      Text(
+                        'Exact place',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    report?.locationLabel ?? task!.locationLabel,
+                    style: const TextStyle(fontSize: 15),
+                  ),
+                  if (report?.coordinatesLabel != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Map pin: ${report!.coordinatesLabel}',
+                      style: const TextStyle(color: Color(0xFF476457)),
+                    ),
+                  ],
+                  if (report?.mapPinUrl != null) ...[
+                    const SizedBox(height: 12),
+                    PrimaryButton(
+                      label: 'Open map pin',
+                      icon: Icons.map_outlined,
+                      onPressed: () async {
+                        final uri = Uri.parse(report!.mapPinUrl!);
+                        final ok = await launchUrl(
+                          uri,
+                          mode: LaunchMode.externalApplication,
+                        );
+                        if (!ok && mounted) {
+                          setState(
+                            () => _error =
+                                'Could not open maps. Pin: '
+                                '${report.coordinatesLabel ?? report.locationLabel}',
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
             const SizedBox(height: 20),
             DetailRow(
               icon: Icons.location_on_outlined,

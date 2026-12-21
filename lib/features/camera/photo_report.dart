@@ -265,7 +265,10 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
           // GPS fix so the citizen does not have to type it. Only
           // when the box is still empty: never overwrite text the
           // citizen already entered. The value stays editable.
-          final reverse = fix?.reverseLocality?.trim();
+          final reverse =
+              (fix?.exactAddress?.trim().isNotEmpty ?? false)
+              ? fix!.exactAddress!.trim()
+              : fix?.reverseLocality?.trim();
           if (reverse != null &&
               reverse.isNotEmpty &&
               _localityController.text.trim().isEmpty) {

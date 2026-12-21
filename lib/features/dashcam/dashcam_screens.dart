@@ -434,7 +434,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
       String? reverseLocality;
       if (fix != null && widget.locationService != null) {
         reverseLocality = await widget.locationService!
-            .reverseLocality(fix.latitude, fix.longitude)
+            .reverseAddress(fix.latitude, fix.longitude)
             .timeout(const Duration(seconds: 3), onTimeout: () => null);
       }
       final fixWithLocality = fix == null
@@ -446,6 +446,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
               capturedAt: fix.capturedAt,
               isMocked: fix.isMocked,
               reverseLocality: reverseLocality,
+              exactAddress: reverseLocality,
             );
       final resolved = resolveLocality(
         citizenLocality: '',

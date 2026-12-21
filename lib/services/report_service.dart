@@ -89,12 +89,19 @@ RoutingRule? selectRoutingRule(
   required String locality,
   required String category,
 }) {
-  final key = normalizeLocality(locality);
-  if (key.isEmpty) return null;
+  // Exact street addresses put the street first ("12 Main
+  // Boulevard, Model Town, Lahore"), so a rule matches when ANY
+  // comma segment equals the rule locality, not only the first.
+  final segments = locality
+      .split(',')
+      .map(normalizeLocality)
+      .where((e) => e.isNotEmpty)
+      .toSet();
+  if (segments.isEmpty) return null;
   RoutingRule? best;
   for (final rule in rules) {
     if (!rule.active || rule.category != category) continue;
-    if (normalizeLocality(rule.locality) != key) continue;
+    if (!segments.contains(normalizeLocality(rule.locality))) continue;
     if (rule.department.isEmpty) continue;
     if (best == null ||
         _priorityRank(rule.priority) < _priorityRank(best.priority)) {

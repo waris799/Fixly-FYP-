@@ -10,6 +10,7 @@ class GeoFix {
     this.capturedAt,
     this.isMocked = false,
     this.reverseLocality,
+    this.exactAddress,
   });
 
   final double latitude;
@@ -24,6 +25,10 @@ class GeoFix {
 
   /// Reverse-geocoded locality for this fix, when available.
   final String? reverseLocality;
+
+  /// Exact street address (subThoroughfare + thoroughfare + area)
+  /// so a field worker can find the precise place, when available.
+  final String? exactAddress;
 
   bool isStaleAt(DateTime now) =>
       capturedAt == null ||
@@ -74,6 +79,12 @@ abstract class LocationService {
   /// Reverse-geocoded locality for one coordinate pair, or null
   /// when the geocoder has no answer / is offline. Never throws.
   Future<String?> reverseLocality(double latitude, double longitude);
+
+  /// Exact street address for one coordinate pair. Default falls
+  /// back to the locality; the real service overrides with
+  /// thoroughfare-level detail.
+  Future<String?> reverseAddress(double latitude, double longitude) =>
+      reverseLocality(latitude, longitude);
 }
 
 /// Real implementation backed by the geolocator plugin.
@@ -147,6 +158,29 @@ class GeolocatorLocationService implements LocationService {
   }
 
   @override
+  Future<String?> reverseAddress(double latitude, double longitude) async {
+    try {
+      final marks = await geo
+          .placemarkFromCoordinates(latitude, longitude)
+          .timeout(geocodeTimeLimit);
+      if (marks.isEmpty) return null;
+      final m = marks.first;
+      return exactAddressFromPlacemarkFields(
+        name: m.name,
+        subThoroughfare: m.subThoroughfare,
+        thoroughfare: m.thoroughfare,
+        subLocality: m.subLocality,
+        locality: m.locality,
+        subAdministrativeArea: m.subAdministrativeArea,
+        administrativeArea: m.administrativeArea,
+        postalCode: m.postalCode,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
   Future<GeoFix?> currentFix() async {
     try {
       if (!await Geolocator.isLocationServiceEnabled()) return null;
@@ -165,6 +199,7 @@ class GeolocatorLocationService implements LocationService {
         ),
       );
       String? reverseLocality;
+      String? exactAddress;
       try {
         final marks = await geo
             .placemarkFromCoordinates(position.latitude, position.longitude)
@@ -178,6 +213,16 @@ class GeolocatorLocationService implements LocationService {
             subAdministrativeArea: m.subAdministrativeArea,
             administrativeArea: m.administrativeArea,
           );
+          exactAddress = exactAddressFromPlacemarkFields(
+            name: m.name,
+            subThoroughfare: m.subThoroughfare,
+            thoroughfare: m.thoroughfare,
+            subLocality: m.subLocality,
+            locality: m.locality,
+            subAdministrativeArea: m.subAdministrativeArea,
+            administrativeArea: m.administrativeArea,
+            postalCode: m.postalCode,
+          );
         }
       } catch (_) {
         // Geocoder unavailable/offline: locality stays citizen text.
@@ -189,6 +234,7 @@ class GeolocatorLocationService implements LocationService {
         capturedAt: position.timestamp,
         isMocked: position.isMocked,
         reverseLocality: reverseLocality,
+        exactAddress: exactAddress,
       );
     } catch (_) {
       // Timeout, plugin error, permission race: report goes out
@@ -226,6 +272,43 @@ String? localityFromPlacemarkFields({
   return parts.isEmpty ? null : parts.join(', ');
 }
 
+/// Exact street address from placemark fields: house/street number
+/// (subThoroughfare) + street (thoroughfare) first, then area and
+/// city, so a worker can find the precise place instead of only a
+/// neighbourhood name. Blank/duplicate fields are dropped. The
+/// placemark [name] is used only when it adds detail beyond the
+/// street (Android often repeats the street or a plus-code there).
+String? exactAddressFromPlacemarkFields({
+  String? name,
+  String? subThoroughfare,
+  String? thoroughfare,
+  String? subLocality,
+  String? locality,
+  String? subAdministrativeArea,
+  String? administrativeArea,
+  String? postalCode,
+}) {
+  bool blank(String? v) => v == null || v.trim().isEmpty;
+  final street = [
+    if (!blank(subThoroughfare)) subThoroughfare!.trim(),
+    if (!blank(thoroughfare)) thoroughfare!.trim(),
+  ].join(' ');
+  final parts = <String>[
+    if (street.isNotEmpty) street,
+    if (street.isEmpty && !blank(name)) name!.trim(),
+    if (!blank(subLocality)) subLocality!.trim(),
+    if (!blank(locality)) locality!.trim(),
+    if (blank(locality) && !blank(subAdministrativeArea))
+      subAdministrativeArea!.trim(),
+    if (blank(locality) && !blank(administrativeArea))
+      administrativeArea!.trim(),
+    if (!blank(postalCode)) postalCode!.trim(),
+  ];
+  final seen = <String>{};
+  final deduped = parts.where((e) => seen.add(e.toLowerCase())).toList();
+  return deduped.isEmpty ? null : deduped.join(', ');
+}
+
 /// Locality used for routing + its trust state.
 ///
 /// Gallery photos: current GPS is submission-time, not capture-time,
@@ -241,7 +324,9 @@ String? localityFromPlacemarkFields({
 }) {
   if (!fromGallery && fix != null && fix.verifiedAt(now)) {
     return (
-      locality: fix.reverseLocality!.trim(),
+      locality: (fix.exactAddress?.trim().isNotEmpty ?? false)
+          ? fix.exactAddress!.trim()
+          : fix.reverseLocality!.trim(),
       verified: true,
       source: 'gps-reverse-geocode',
     );
@@ -260,7 +345,10 @@ String? localityFromPlacemarkFields({
   // the citizen cleared the auto-filled box). Flagged unverified;
   // source stays citizen-text/gallery-manual because rules only
   // allow gps-reverse-geocode when verified.
-  final reverse = fix?.reverseLocality?.trim() ?? '';
+  final reverse =
+      (fix?.exactAddress?.trim().isNotEmpty ?? false)
+      ? fix!.exactAddress!.trim()
+      : fix?.reverseLocality?.trim() ?? '';
   return (
     locality: reverse,
     verified: false,

@@ -141,6 +141,10 @@ class FakeLocationService implements LocationService {
   @override
   Future<String?> reverseLocality(double latitude, double longitude) async =>
       fix?.reverseLocality;
+
+  @override
+  Future<String?> reverseAddress(double latitude, double longitude) async =>
+      fix?.exactAddress ?? fix?.reverseLocality;
 }
 
 class ThrowingPermissionGateway extends FakePermissionGateway {

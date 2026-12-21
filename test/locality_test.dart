@@ -154,4 +154,49 @@ void main() {
       );
     });
   });
+
+  group('exact street address', () {
+    test('subThoroughfare + thoroughfare first, then area/city', () {
+      expect(
+        exactAddressFromPlacemarkFields(
+          subThoroughfare: '12',
+          thoroughfare: 'Main Boulevard',
+          subLocality: 'Model Town',
+          locality: 'Lahore',
+          postalCode: '54700',
+        ),
+        '12 Main Boulevard, Model Town, Lahore, 54700',
+      );
+    });
+    test('blank street falls back to name, duplicates dropped', () {
+      expect(
+        exactAddressFromPlacemarkFields(
+          name: 'Main Boulevard',
+          subThoroughfare: ' ',
+          thoroughfare: '',
+          subLocality: 'Model Town',
+          locality: 'Model Town',
+        ),
+        'Main Boulevard, Model Town',
+      );
+      expect(exactAddressFromPlacemarkFields(), isNull);
+    });
+    test('verified fix locality is exact address', () {
+      final r = resolveLocality(
+        citizenLocality: '',
+        fix: GeoFix(
+          latitude: 31.48,
+          longitude: 74.32,
+          accuracyM: 8,
+          capturedAt: now,
+          reverseLocality: 'Model Town, Lahore',
+          exactAddress: '12 Main Boulevard, Model Town, Lahore',
+        ),
+        fromGallery: false,
+        now: now,
+      );
+      expect(r.locality, '12 Main Boulevard, Model Town, Lahore');
+      expect(r.verified, isTrue);
+    });
+  });
 }

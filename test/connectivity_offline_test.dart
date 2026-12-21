@@ -77,6 +77,10 @@ class FakeLocation implements LocationService {
   @override
   Future<String?> reverseLocality(double latitude, double longitude) async =>
       null;
+
+  @override
+  Future<String?> reverseAddress(double latitude, double longitude) async =>
+      null;
 }
 
 class FakeConnectivity implements ConnectivityService {

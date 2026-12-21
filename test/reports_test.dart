@@ -818,4 +818,39 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('No tasks here yet.'), findsOneWidget);
   });
+
+  test('exact street address still matches area routing rule', () {
+    final rule = selectRoutingRule(
+      [
+        const RoutingRule(
+          id: 'r1',
+          locality: 'Model Town',
+          category: 'Pothole',
+          department: 'Roads Department',
+          priority: 'High',
+          active: true,
+        ),
+      ],
+      locality: '12 Main Boulevard, Model Town, Lahore',
+      category: 'Pothole',
+    );
+    expect(rule?.id, 'r1');
+  });
+
+  test('map pin url uses exact GPS coordinates', () {
+    const report = Report(
+      id: 'pin-1',
+      category: 'Pothole',
+      capturedLabel: 'Today',
+      source: 'Dashcam',
+      status: ReportStatus.assigned,
+      locationLabel: '12 Main Boulevard, Model Town, Lahore',
+      latitude: 31.4800,
+      longitude: 74.3200,
+    );
+    expect(
+      report.mapPinUrl,
+      'https://www.google.com/maps/search/?api=1&query=31.48,74.32',
+    );
+  });
 }
