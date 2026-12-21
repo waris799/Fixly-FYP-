@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:fixly/core/theme.dart';
+import 'package:fixly/features/camera/camera_page.dart';
 import 'package:fixly/features/dashcam/dashcam_screens.dart';
 import 'package:fixly/features/dashcam/dashcam_session.dart';
 import 'package:fixly/models/report.dart';
@@ -327,5 +328,19 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Start dashcam session'), findsOneWidget);
     expect(find.textContaining('not yet available'), findsNothing);
+    // Regression (iQOO black preview): ready screen must not own a
+    // camera controller; the session is the sole camera owner.
+    expect(find.byType(LiveCameraPreview), findsNothing);
+  });
+
+  test('black-preview watchdog and model preload are wired', () {
+    final source = File(
+      'lib/features/dashcam/dashcam_screens.dart',
+    ).readAsStringSync();
+    expect(source, contains('_armFrameWatchdog'));
+    expect(source, contains('_framesSeen++'));
+    expect(source, contains('Restarting camera preview'));
+    expect(source, contains('_detection.ensureLoaded()'));
+    expect(source, contains('height: 420'));
   });
 }

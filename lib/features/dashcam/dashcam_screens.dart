@@ -60,7 +60,11 @@ class DashcamReadyScreen extends StatelessWidget {
                   'you stop, then send.',
             ),
             const SizedBox(height: 24),
-            const LiveCameraPreview(height: 220),
+            // No live preview here: the session must be the sole
+            // camera owner. Two controllers overlapping during the
+            // route transition left the session preview black with
+            // no frames on Mahad's iQOO (2026-12-22).
+            const RoadPlaceholder(height: 220),
             const SizedBox(height: 20),
             const InfoBanner(
               title: 'Before you drive',
@@ -191,6 +195,8 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
   Timer? _ticker;
   DateTime? _startedAt;
   Duration _elapsed = Duration.zero;
+  int _framesSeen = 0;
+  int _cameraRestarts = 0;
 
   @override
   void initState() {
@@ -223,6 +229,13 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
         }
       }).ignore();
     }
+    // Preload the model so the status never sits on 'starting'
+    // waiting for a first frame that may never arrive.
+    _detection.ensureLoaded().then((loaded) {
+      if (mounted && _detectionAvailable == null) {
+        setState(() => _detectionAvailable = loaded);
+      }
+    }).ignore();
     _startCamera();
   }
 
@@ -241,6 +254,12 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
         _error = null;
       });
       await previous?.dispose();
+      // Let the preview surface attach before streaming; starting
+      // the image stream in the same frame can leave a black
+      // preview on some Android devices.
+      await WidgetsBinding.instance.endOfFrame;
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      if (!mounted || _stopping || _controller != camera) return;
       await _startStream(camera);
     } catch (e) {
       if (mounted) {
@@ -258,11 +277,41 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     try {
       await camera.startImageStream(_onFrame);
       _streaming = true;
+      _framesSeen = 0;
+      _armFrameWatchdog(camera);
     } catch (e) {
       if (mounted) {
         setState(() => _status = 'Camera stream unavailable: $e');
       }
     }
+  }
+
+  /// If the stream delivers no frames shortly after starting, the
+  /// preview is black and detection can never run. Restart the
+  /// camera once or twice instead of sitting on 'starting' with
+  /// captured 0 forever.
+  void _armFrameWatchdog(CameraController camera) {
+    Future<void>.delayed(const Duration(seconds: 3), () async {
+      if (!mounted || _stopping || _controller != camera) return;
+      if (_framesSeen > 0) return;
+      if (_cameraRestarts >= 2) {
+        setState(() {
+          _error =
+              'Camera preview is not delivering frames. '
+              'End the session and try again.';
+          _status = 'Camera stream stalled — no frames received';
+        });
+        return;
+      }
+      _cameraRestarts++;
+      setState(() => _status = 'Restarting camera preview…');
+      await _stopStream();
+      final old = _controller;
+      _controller = null;
+      await old?.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      if (mounted && !_stopping) await _startCamera();
+    }).ignore();
   }
 
   Future<void> _stopStream() async {
@@ -275,6 +324,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
   }
 
   void _onFrame(CameraImage frame) {
+    _framesSeen++;
     final now = DateTime.now();
     // Throttled, single-flight inference: at most one run per
     // 800 ms, never overlapping. Frames in between are dropped,
@@ -292,6 +342,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
           frame,
           sensorOrientation: camera?.description.sensorOrientation ?? 0,
         )
+        .timeout(const Duration(seconds: 5))
         .then((frameDetection) async {
           if (!mounted || _stopping) return;
           final result = frameDetection.result;
@@ -573,17 +624,28 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
             else if (camera != null && camera.value.isInitialized)
               ClipRRect(
                 borderRadius: BorderRadius.circular(24),
-                child: AspectRatio(
-                  aspectRatio: 1 / camera.value.aspectRatio,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      CameraPreview(camera),
-                      if (_objects.isNotEmpty)
-                        CustomPaint(
-                          painter: ObjectDetectionPainter(objects: _objects),
-                        ),
-                    ],
+                child: SizedBox(
+                  height: 420,
+                  width: double.infinity,
+                  child: FittedBox(
+                    fit: BoxFit.cover,
+                    clipBehavior: Clip.hardEdge,
+                    child: SizedBox(
+                      width: camera.value.previewSize?.height ?? 720,
+                      height: camera.value.previewSize?.width ?? 1280,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          CameraPreview(camera),
+                          if (_objects.isNotEmpty)
+                            CustomPaint(
+                              painter: ObjectDetectionPainter(
+                                objects: _objects,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               )
