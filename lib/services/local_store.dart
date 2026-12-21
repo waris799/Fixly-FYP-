@@ -17,6 +17,23 @@ import 'report_service.dart';
 /// document id when the queue flushes, so retrying a flush that
 /// actually succeeded server-side overwrites the same document
 /// instead of creating a duplicate.
+/// Outbox state of a queued report. [failed] is terminal: automatic
+/// flushes skip it (retry budget spent or a non-retryable error);
+/// it stays visible so the citizen can retry manually or discard it.
+enum PendingState { pending, failed }
+
+/// Exponential backoff before retry number [attempts] (1-based count
+/// of failures so far): 30s, 1m, 2m, 4m ... capped at 30 minutes.
+/// Pure and unit tested.
+Duration outboxBackoff(int attempts) {
+  if (attempts <= 0) return Duration.zero;
+  final seconds = 30 << (attempts - 1).clamp(0, 6);
+  return Duration(seconds: seconds > 1800 ? 1800 : seconds);
+}
+
+/// Automatic retries stop after this many failed flush attempts.
+const int outboxMaxAttempts = 8;
+
 class PendingReport {
   const PendingReport({
     required this.id,
@@ -32,6 +49,10 @@ class PendingReport {
     this.gpsAccuracyM,
     this.photoHash,
     this.evidencePath,
+    this.attempts = 0,
+    this.state = PendingState.pending,
+    this.nextRetryAt,
+    this.lastError,
   });
 
   final String id;
@@ -52,6 +73,41 @@ class PendingReport {
   /// Retained evidence file on this device, when there is one.
   final String? evidencePath;
 
+  /// Failed flush attempts so far (drives backoff/terminal state).
+  final int attempts;
+  final PendingState state;
+
+  /// Earliest automatic retry; null means due now.
+  final DateTime? nextRetryAt;
+  final String? lastError;
+
+  bool get isTerminal => state == PendingState.failed;
+
+  PendingReport copyWith({
+    int? attempts,
+    PendingState? state,
+    DateTime? nextRetryAt,
+    String? lastError,
+  }) => PendingReport(
+    id: id,
+    citizenId: citizenId,
+    citizenName: citizenName,
+    category: category,
+    locality: locality,
+    description: description,
+    source: source,
+    createdAt: createdAt,
+    latitude: latitude,
+    longitude: longitude,
+    gpsAccuracyM: gpsAccuracyM,
+    photoHash: photoHash,
+    evidencePath: evidencePath,
+    attempts: attempts ?? this.attempts,
+    state: state ?? this.state,
+    nextRetryAt: nextRetryAt ?? this.nextRetryAt,
+    lastError: lastError ?? this.lastError,
+  );
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'citizenId': citizenId,
@@ -66,6 +122,10 @@ class PendingReport {
     'gpsAccuracyM': gpsAccuracyM,
     'photoHash': photoHash,
     'evidencePath': evidencePath,
+    'attempts': attempts,
+    'state': state.name,
+    'nextRetryAt': nextRetryAt?.toIso8601String(),
+    'lastError': lastError,
   };
 
   factory PendingReport.fromJson(Map<String, dynamic> json) => PendingReport(
@@ -83,6 +143,12 @@ class PendingReport {
     gpsAccuracyM: (json['gpsAccuracyM'] as num?)?.toDouble(),
     photoHash: json['photoHash'] as String?,
     evidencePath: json['evidencePath'] as String?,
+    attempts: (json['attempts'] as num?)?.toInt() ?? 0,
+    state: json['state'] == 'failed'
+        ? PendingState.failed
+        : PendingState.pending,
+    nextRetryAt: DateTime.tryParse(json['nextRetryAt'] as String? ?? ''),
+    lastError: json['lastError'] as String?,
   );
 }
 
@@ -198,6 +264,7 @@ class LocalStore {
   /// Queues a report for later submission and returns it. Pass the
   /// already-retained [evidencePath] when there is one.
   Future<PendingReport> enqueue({
+    String? id,
     required String citizenId,
     required String citizenName,
     required String category,
@@ -210,8 +277,15 @@ class LocalStore {
     String? photoHash,
     String? evidencePath,
   }) async {
+    // Idempotent enqueue: the same id queued twice (double tap,
+    // restart mid-submit) keeps the first copy, never duplicates.
+    if (id != null) {
+      for (final existing in _pending) {
+        if (existing.id == id) return existing;
+      }
+    }
     final report = PendingReport(
-      id: _uuid.v4(),
+      id: id ?? _uuid.v4(),
       citizenId: citizenId,
       citizenName: citizenName,
       category: category,
@@ -235,38 +309,80 @@ class LocalStore {
     await _persist();
   }
 
-  /// Tries to submit every queued report for [citizenId] (other
-  /// accounts' queued reports stay queued for their next sign-in).
-  /// Returns how many were submitted. Failures stay queued; one
-  /// failure does not block the rest.
+  bool _flushing = false;
+
+  /// Tries to submit queued reports for [citizenId] (other accounts'
+  /// reports stay queued for their next sign-in). Returns how many
+  /// were submitted.
+  ///
+  /// Idempotent: the queued id is the Firestore document id, so a
+  /// retry after a lost acknowledgement rewrites the same document.
+  /// Failures record the attempt, schedule [outboxBackoff], and turn
+  /// terminal ([PendingState.failed]) after [outboxMaxAttempts] or on
+  /// a permission error; terminal reports are skipped unless [force]
+  /// (manual retry, which also ignores backoff). Concurrent flushes
+  /// collapse into one. State is persisted after every report, so a
+  /// restart mid-flush recovers attempts/backoff/terminal state.
   Future<int> flushPending(
     ReportService reportService, {
     required String citizenId,
+    bool force = false,
+    DateTime? now,
   }) async {
+    if (_flushing) return 0;
+    _flushing = true;
     var submitted = 0;
-    for (final report in [..._pending]) {
-      if (report.citizenId != citizenId) continue;
-      try {
-        await reportService.createReport(
-          reportId: report.id,
-          citizenId: report.citizenId,
-          citizenName: report.citizenName,
-          category: report.category,
-          locality: report.locality,
-          description: report.description,
-          source: report.source,
-          latitude: report.latitude,
-          longitude: report.longitude,
-          gpsAccuracyM: report.gpsAccuracyM,
-          photoHash: report.photoHash,
-        );
-        _pending = _pending.where((r) => r.id != report.id).toList();
-        submitted++;
-      } catch (_) {
-        // Still offline / rejected: keep it queued for next time.
+    try {
+      final at = now ?? DateTime.now();
+      for (final report in [..._pending]) {
+        if (report.citizenId != citizenId) continue;
+        if (!force && report.isTerminal) continue;
+        if (!force &&
+            report.nextRetryAt != null &&
+            report.nextRetryAt!.isAfter(at)) {
+          continue;
+        }
+        try {
+          await reportService.createReport(
+            reportId: report.id,
+            citizenId: report.citizenId,
+            citizenName: report.citizenName,
+            category: report.category,
+            locality: report.locality,
+            description: report.description,
+            source: report.source,
+            latitude: report.latitude,
+            longitude: report.longitude,
+            gpsAccuracyM: report.gpsAccuracyM,
+            photoHash: report.photoHash,
+          );
+          _pending = _pending.where((r) => r.id != report.id).toList();
+          submitted++;
+        } catch (e) {
+          final attempts = report.attempts + 1;
+          final message = e.toString();
+          final nonRetryable = message.contains('does not have permission');
+          final terminal = nonRetryable || attempts >= outboxMaxAttempts;
+          _pending = [
+            for (final r in _pending)
+              if (r.id == report.id)
+                r.copyWith(
+                  attempts: attempts,
+                  state: terminal
+                      ? PendingState.failed
+                      : PendingState.pending,
+                  nextRetryAt: at.add(outboxBackoff(attempts)),
+                  lastError: message,
+                )
+              else
+                r,
+          ];
+        }
+        await _persist();
       }
+    } finally {
+      _flushing = false;
     }
-    if (submitted > 0) await _persist();
     return submitted;
   }
 }

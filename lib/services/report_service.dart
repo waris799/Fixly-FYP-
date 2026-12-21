@@ -171,6 +171,7 @@ String formatCapturedLabel(DateTime at, {DateTime? now}) {
 Map<String, dynamic> buildHistoryEntry({
   required ReportStatus status,
   required String by,
+  required String byUid,
   String? note,
   required DateTime now,
 }) {
@@ -178,6 +179,9 @@ Map<String, dynamic> buildHistoryEntry({
     'status': status.firestoreValue,
     'at': Timestamp.fromDate(now),
     'by': by,
+    // Phase-2 rules pin history to the acting user: byUid must equal
+    // request.auth.uid, so entries cannot be forged for someone else.
+    'byUid': byUid,
     'note': note,
   };
 }
@@ -234,6 +238,7 @@ Map<String, dynamic> buildReportDocument({
       buildHistoryEntry(
         status: ReportStatus.submitted,
         by: citizenName.isEmpty ? citizenId : citizenName,
+        byUid: citizenId,
         note: 'Report submitted',
         now: now,
       ),
@@ -393,6 +398,7 @@ abstract class ReportService {
     required String id,
     required ReportStatus status,
     required String by,
+    required String byUid,
     String? note,
   });
 }
@@ -517,6 +523,7 @@ class FirebaseReportService implements ReportService {
     required String id,
     required ReportStatus status,
     required String by,
+    required String byUid,
     String? note,
   }) async {
     final value = status.firestoreValue;
@@ -530,7 +537,7 @@ class FirebaseReportService implements ReportService {
         // Rules require updatedAt == request.time on updates.
         'updatedAt': FieldValue.serverTimestamp(),
         'history': FieldValue.arrayUnion([
-          buildHistoryEntry(status: status, by: by, note: note, now: now),
+          buildHistoryEntry(status: status, by: by, byUid: byUid, note: note, now: now),
         ]),
       });
     } on FirebaseException catch (e) {

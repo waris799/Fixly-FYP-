@@ -117,6 +117,7 @@ class FakeReportService implements ReportService {
     required String id,
     required ReportStatus status,
     required String by,
+    required String byUid,
     String? note,
   }) async {}
 }

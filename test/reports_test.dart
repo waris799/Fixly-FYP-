@@ -119,6 +119,7 @@ class FakeReportService implements ReportService {
     required String id,
     required ReportStatus status,
     required String by,
+    required String byUid,
     String? note,
   }) async {
     final index = _reports.indexWhere((r) => r.id == id);

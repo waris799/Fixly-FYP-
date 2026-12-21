@@ -49,6 +49,7 @@ class _ReportDetailsScreenState extends State<ReportDetailsScreen> {
         id: _report.id,
         status: status,
         by: by,
+        byUid: profile.uid,
         note: note,
       );
       if (!mounted) return;

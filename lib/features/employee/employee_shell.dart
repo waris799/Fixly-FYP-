@@ -427,6 +427,7 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
         id: widget.report!.id,
         status: status,
         by: profile.name.isEmpty ? profile.uid : profile.name,
+        byUid: profile.uid,
         note: note,
       );
       if (mounted) setState(() => _status = status);
