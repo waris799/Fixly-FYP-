@@ -74,7 +74,10 @@ web-admin/
 │   ├── main.tsx            Entry point
 │   ├── App.tsx             Auth session + routing between workspaces/pages
 │   ├── firebase.ts         Firebase config; exports auth + db, role helpers
-│   ├── data.ts             Mock data (reports, departments, reviews, …)
+│   ├── data.ts             Shared routing types only (no mock data)
+│   ├── reports.ts          Live Firestore reports
+│   ├── staff.ts            Live staff accounts
+│   ├── routing.ts          Live locality routing rules
 │   ├── styles.css          Design system (dark green / lime / paper)
 │   ├── components/         Sidebar, MetricCard, DataTable, StatusPill,
 │   │                       Chart (SVG), MapPanel (SVG placeholder), ui helpers
@@ -83,17 +86,20 @@ web-admin/
 │       ├── Department.tsx  Overview, reports, details, assignment,
 │       │                   maintenance map, employees, repair verification
 │       └── Admin.tsx       Overview, departments, staff & access, locality
-│                           routing, AI review (two approvals), merge history,
-│                           complaints/escalations, analytics, audit log
+│                           routing, complaints/escalations and analytics
+│                           (live); AI review, merge history and audit log
+│                           (honest empty states — not connected yet)
 ```
 
 ## Status
 
 Firebase Auth + Firestore are wired for sign-in, role-based workspace
 routing, live reports (`src/reports.ts` — department-scoped for officers/
-employees, all reports for admin) and live staff accounts (`src/staff.ts` —
-create/edit/disable from the admin panel). Some admin reference content
-(departments, routing, AI review, analytics, audit) is still mock data in
-`src/data.ts` mirroring the wireframes; real maps and evidence photos land
-with the next backend steps. The map and evidence images are SVG/CSS
-placeholders — no external map, chart, or font dependencies.
+employees, all reports for admin), live staff accounts (`src/staff.ts` —
+create/edit/disable from the admin panel), and live admin overview,
+departments, locality routing (`src/routing.ts`), complaints/escalations
+and analytics, all computed from Firestore data. AI review, merge history
+and the audit log are not connected yet and show honest empty states —
+there is no mock data. Real maps and evidence photos land with the next
+backend steps; the map and evidence images are SVG/CSS placeholders — no
+external map, chart, or font dependencies.

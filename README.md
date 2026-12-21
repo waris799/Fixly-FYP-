@@ -84,18 +84,21 @@ them there. The very first admin is created once in the Firebase console
 
 - **Web (`web-admin/`)**: real Firebase Auth sign-in with role-based
   routing, live Firestore reports (department-scoped for officers/
-  employees, all reports for admin), and live staff management
-  (create/edit/disable). Some admin reference content (departments,
-  routing, AI review, analytics, audit) is still mock data mirroring the
-  wireframes; real maps and evidence photos come with the next backend
-  steps.
+  employees, all reports for admin), live staff management
+  (create/edit/disable), and live admin overview, departments, locality
+  routing, complaints/escalations and analytics. AI review, merge
+  history and the audit log are not connected yet and show honest empty
+  states (no mock data); real maps and evidence photos come with the
+  next backend steps.
 - **Mobile (`lib/`)**: Flutter citizen/field-employee app — splash,
   role-based sign-in (citizen self-signup + Google sign-in; employees
   log in only), complete citizen/employee interfaces, real camera +
   gallery capture with GPS coordinates, live Firestore reports
   (submit → auto-route → assign → repair proof → citizen verify/reopen),
   and an offline submission queue. Configured for fixly-691c0.
-  On-device AI detection is still mock overlay; the YOLO model is next.
+  On-device AI detection is not wired into this build yet: the dashcam
+  is a labelled preview that does not detect or record, and photo
+  reports ask the citizen to confirm the category explicitly.
 - **Backend rules**: `firebase/firestore.rules` defines the role/
   department access model. It takes effect once published by someone with
   console/CLI access to fixly-691c0 (see `firebase/README.md`); until
