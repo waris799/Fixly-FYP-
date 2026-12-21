@@ -37,6 +37,35 @@ void main() {
     expect(r.verified, isFalse);
     expect(r.locality, 'Johar Town');
   });
+  test('empty textbox falls back to reverse locality, unverified', () {
+    // Poor-accuracy fix: not verified, but its reverse locality must
+    // still be used instead of resolving to '' and blocking submit.
+    final r = resolveLocality(
+      citizenLocality: '  ',
+      fix: fix(acc: 500),
+      fromGallery: false,
+      now: now,
+    );
+    expect(r.locality, 'Model Town, Lahore');
+    expect(r.verified, isFalse);
+    expect(r.source, 'citizen-text');
+    final g = resolveLocality(
+      citizenLocality: '',
+      fix: fix(),
+      fromGallery: true,
+      now: now,
+    );
+    expect(g.locality, 'Model Town, Lahore');
+    expect(g.verified, isFalse);
+    expect(g.source, 'gallery-manual');
+    final none = resolveLocality(
+      citizenLocality: '',
+      fix: null,
+      fromGallery: false,
+      now: now,
+    );
+    expect(none.locality, '');
+  });
   test('gallery never verifies from submission GPS', () {
     final r = resolveLocality(
       citizenLocality: 'Johar Town',

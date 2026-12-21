@@ -365,6 +365,7 @@ class LocalStore {
     ReportService reportService, {
     required String citizenId,
     bool force = false,
+    bool ignoreBackoff = false,
     DateTime? now,
   }) async {
     if (_flushing) return 0;
@@ -375,7 +376,12 @@ class LocalStore {
       for (final report in [..._pending]) {
         if (report.citizenId != citizenId) continue;
         if (!force && report.isTerminal) continue;
+        // A genuine reconnect/resume passes ignoreBackoff: the
+        // network state just changed, so a backoff scheduled while
+        // offline must not keep an online citizen waiting. Terminal
+        // reports still need force (manual retry).
         if (!force &&
+            !ignoreBackoff &&
             report.nextRetryAt != null &&
             report.nextRetryAt!.isAfter(at)) {
           continue;
@@ -404,18 +410,18 @@ class LocalStore {
         } catch (e) {
           final attempts = report.attempts + 1;
           final message = e.toString();
-          final nonRetryable =
-              (e is ReportException && e.terminal) ||
-              message.contains('does not have permission');
+          // Only a network failure is worth automatic retries;
+          // permission/rules/validation failures fail identically
+          // every flush, so they go terminal immediately instead of
+          // burning the retry budget while claiming to be offline.
+          final nonRetryable = e is ReportException && !e.queueableOffline;
           final terminal = nonRetryable || attempts >= outboxMaxAttempts;
           _pending = [
             for (final r in _pending)
               if (r.id == report.id)
                 r.copyWith(
                   attempts: attempts,
-                  state: terminal
-                      ? PendingState.failed
-                      : PendingState.pending,
+                  state: terminal ? PendingState.failed : PendingState.pending,
                   nextRetryAt: at.add(outboxBackoff(attempts)),
                   lastError: message,
                 )

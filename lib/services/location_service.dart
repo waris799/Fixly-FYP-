@@ -107,17 +107,19 @@ class GeolocatorLocationService implements LocationService {
           // Fall back through wider placemark fields: some areas
           // return no subLocality/locality, which left the locality
           // box empty even with a good GPS fix.
-          final parts = [
-            m.subLocality,
-            m.locality,
-            if (m.subLocality == null && m.locality == null) m.thoroughfare,
-            if (m.locality == null) m.subAdministrativeArea,
-            if (m.locality == null) m.administrativeArea,
-          ]
-              .where((e) => e != null && e.trim().isNotEmpty)
-              .map((e) => e!.trim())
-              .toSet()
-              .toList();
+          final parts =
+              [
+                    m.subLocality,
+                    m.locality,
+                    if (m.subLocality == null && m.locality == null)
+                      m.thoroughfare,
+                    if (m.locality == null) m.subAdministrativeArea,
+                    if (m.locality == null) m.administrativeArea,
+                  ]
+                  .where((e) => e != null && e.trim().isNotEmpty)
+                  .map((e) => e!.trim())
+                  .toSet()
+                  .toList();
           if (parts.isNotEmpty) reverseLocality = parts.join(', ');
         }
       } catch (_) {
@@ -159,8 +161,23 @@ class GeolocatorLocationService implements LocationService {
       source: 'gps-reverse-geocode',
     );
   }
+  final citizen = citizenLocality.trim();
+  if (citizen.isNotEmpty) {
+    return (
+      locality: citizen,
+      verified: false,
+      source: fromGallery ? 'gallery-manual' : 'citizen-text',
+    );
+  }
+  // Empty textbox fallback: a reverse-geocoded locality is still
+  // better than blocking submission with "Enter the locality" when
+  // GPS already knows the area but the fix is stale/poor/mocked (or
+  // the citizen cleared the auto-filled box). Flagged unverified;
+  // source stays citizen-text/gallery-manual because rules only
+  // allow gps-reverse-geocode when verified.
+  final reverse = fix?.reverseLocality?.trim() ?? '';
   return (
-    locality: citizenLocality.trim(),
+    locality: reverse,
     verified: false,
     source: fromGallery ? 'gallery-manual' : 'citizen-text',
   );

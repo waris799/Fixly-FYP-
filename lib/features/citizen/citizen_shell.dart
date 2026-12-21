@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../models/report.dart';
 import '../../services/auth_service.dart';
+import '../../services/connectivity_service.dart';
 import '../../services/local_store.dart';
 import '../../services/location_service.dart';
 import '../../services/report_service.dart';
@@ -20,6 +23,7 @@ class CitizenShell extends StatefulWidget {
     this.reportService,
     this.locationService,
     this.localStore,
+    this.connectivityService,
   });
 
   final AuthService? authService;
@@ -33,23 +37,77 @@ class CitizenShell extends StatefulWidget {
   final LocationService? locationService;
   final LocalStore? localStore;
 
+  /// Reconnect events that auto-flush the offline queue. Null in the
+  /// live app means the real plugin service; tests inject a fake.
+  /// Only used when the live queue services above are injected, so
+  /// mock/screenshot shells never touch the platform plugin.
+  final ConnectivityService? connectivityService;
+
   @override
   State<CitizenShell> createState() => _CitizenShellState();
 }
 
-class _CitizenShellState extends State<CitizenShell> {
+class _CitizenShellState extends State<CitizenShell>
+    with WidgetsBindingObserver {
   int _index = 0;
+  StreamSubscription<bool>? _connectivitySub;
+
+  bool get _liveQueue =>
+      widget.localStore != null &&
+      widget.reportService != null &&
+      widget.profile != null;
+
+  void _flushQueue({bool ignoreBackoff = false}) {
+    if (!_liveQueue) return;
+    widget.localStore!
+        .flushPending(
+          widget.reportService!,
+          citizenId: widget.profile!.uid,
+          ignoreBackoff: ignoreBackoff,
+        )
+        .ignore();
+  }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // Flush any reports queued offline on a previous session.
-    final store = widget.localStore;
-    final service = widget.reportService;
-    final profile = widget.profile;
-    if (store != null && service != null && profile != null) {
-      store.flushPending(service, citizenId: profile.uid).ignore();
+    _flushQueue();
+    // Offline auto-mode: resend automatically the moment a link
+    // comes back, instead of only on next app start / sign-in
+    // (the old behaviour behind "waiting to sync" while online).
+    // flushPending itself respects backoff/terminal state, and a
+    // fresh queued report has neither, so it sends immediately.
+    if (_liveQueue) {
+      final connectivity =
+          widget.connectivityService ?? PluginConnectivityService();
+      _connectivitySub = connectivity.onlineChanges.listen(
+        (online) {
+          if (online) _flushQueue(ignoreBackoff: true);
+        },
+        // A plugin failure must never break the shell; the
+        // lifecycle-resume flush below still covers reconnects.
+        onError: (_) {},
+      );
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Returning to the app (e.g. after toggling airplane mode or
+    // joining Wi-Fi in Settings) is a reconnect the plugin stream
+    // may have missed while backgrounded.
+    if (state == AppLifecycleState.resumed) {
+      _flushQueue(ignoreBackoff: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _connectivitySub?.cancel();
+    super.dispose();
   }
 
   @override
@@ -472,9 +530,22 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
                         title: queued == 1
                             ? '1 report waiting to sync'
                             : '$queued reports waiting to sync',
-                        body: 'Fixly sends queued reports when you reconnect.',
+                        body:
+                            'Fixly sends queued reports automatically '
+                            'when the connection returns.',
                         icon: Icons.cloud_off_outlined,
                         warning: true,
+                      ),
+                      const SizedBox(height: 12),
+                      SecondaryButton(
+                        label: 'Send now',
+                        onPressed: () => widget.localStore!
+                            .flushPending(
+                              widget.reportService!,
+                              citizenId: widget.profile!.uid,
+                              force: true,
+                            )
+                            .ignore(),
                       ),
                       const SizedBox(height: 18),
                     ],

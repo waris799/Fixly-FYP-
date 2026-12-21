@@ -45,8 +45,7 @@ class CameraPermissionScreen extends StatefulWidget {
   final PermissionGateway? permissions;
 
   @override
-  State<CameraPermissionScreen> createState() =>
-      _CameraPermissionScreenState();
+  State<CameraPermissionScreen> createState() => _CameraPermissionScreenState();
 }
 
 class _CameraPermissionScreenState extends State<CameraPermissionScreen> {
@@ -73,14 +72,22 @@ class _CameraPermissionScreenState extends State<CameraPermissionScreen> {
     final gateway = _gateway;
     if (gateway != null && flow != PermissionFlow.photoGallery) {
       _checking = true;
-      gateway.cameraGranted().then((granted) {
-        if (!mounted) return;
-        if (granted) {
-          _continue();
-        } else {
-          setState(() => _checking = false);
-        }
-      });
+      gateway
+          .cameraGranted()
+          .then((granted) {
+            if (!mounted) return;
+            // Always leave the checking spinner before continuing:
+            // the photo flow returns to this screen when the camera
+            // is cancelled / review is popped, and a stuck _checking
+            // left a permanent spinner with no way back.
+            setState(() => _checking = false);
+            if (granted) _continue();
+          })
+          .catchError((_) {
+            // A plugin error must not trap the citizen on a spinner;
+            // fall back to the normal prompt.
+            if (mounted) setState(() => _checking = false);
+          });
     }
   }
 
@@ -121,6 +128,8 @@ class _CameraPermissionScreenState extends State<CameraPermissionScreen> {
       case PermissionFlow.photoCamera:
       case PermissionFlow.photoGallery:
         if (_live) {
+          final navigator = Navigator.of(context);
+          final route = ModalRoute.of(context);
           // Straight to the real camera/gallery, then AI review.
           await openPhotoCapture(
             context,
@@ -130,6 +139,8 @@ class _CameraPermissionScreenState extends State<CameraPermissionScreen> {
             locationService: locationService,
             localStore: localStore,
           );
+          if (!mounted) return;
+          if (route?.isCurrent ?? false) navigator.pop();
         } else {
           Navigator.of(context).pushReplacement(
             MaterialPageRoute<void>(
@@ -149,9 +160,7 @@ class _CameraPermissionScreenState extends State<CameraPermissionScreen> {
   @override
   Widget build(BuildContext context) {
     if (_checking) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     return _PermissionPrompt(
       icon: Icons.camera_alt_outlined,
@@ -197,14 +206,16 @@ class _LocationPermissionScreenState extends State<LocationPermissionScreen> {
         widget.permissions ?? (_live ? const PermissionHandlerGateway() : null);
     if (gateway != null) {
       _checking = true;
-      gateway.locationGranted().then((granted) {
-        if (!mounted) return;
-        if (granted) {
-          _continue();
-        } else {
-          setState(() => _checking = false);
-        }
-      });
+      gateway
+          .locationGranted()
+          .then((granted) {
+            if (!mounted) return;
+            setState(() => _checking = false);
+            if (granted) _continue();
+          })
+          .catchError((_) {
+            if (mounted) setState(() => _checking = false);
+          });
     }
   }
 
@@ -244,9 +255,7 @@ class _LocationPermissionScreenState extends State<LocationPermissionScreen> {
   @override
   Widget build(BuildContext context) {
     if (_checking) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     return _PermissionPrompt(
       icon: Icons.location_on_outlined,

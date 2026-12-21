@@ -44,8 +44,7 @@ class _FakeReports implements ReportService {
   Stream<List<Report>> watchMyReports(String uid) => const Stream.empty();
 
   @override
-  Stream<List<Report>> watchEmployeeTasks(String uid) =>
-      const Stream.empty();
+  Stream<List<Report>> watchEmployeeTasks(String uid) => const Stream.empty();
 
   @override
   Future<void> updateStatus({
@@ -65,16 +64,15 @@ Future<LocalStore> _store(Directory dir) async {
   return store;
 }
 
-Future<PendingReport> _enqueue(LocalStore store, {String? id}) =>
-    store.enqueue(
-      id: id,
-      citizenId: 'citizen-1',
-      citizenName: 'Citizen One',
-      category: 'Pothole',
-      locality: 'Johar Town, Lahore',
-      description: '',
-      source: 'photo',
-    );
+Future<PendingReport> _enqueue(LocalStore store, {String? id}) => store.enqueue(
+  id: id,
+  citizenId: 'citizen-1',
+  citizenName: 'Citizen One',
+  category: 'Pothole',
+  locality: 'Johar Town, Lahore',
+  description: '',
+  source: 'photo',
+);
 
 void main() {
   test('backoff grows and caps at 30 minutes', () {
@@ -109,43 +107,48 @@ void main() {
     expect(store.pendingCount.value, 1);
   });
 
-  test('failed flush records attempt, backoff blocks retry, force retries',
-      () async {
-    final dir = await Directory.systemTemp.createTemp('fixly_outbox_');
-    addTearDown(() => dir.delete(recursive: true));
-    final store = await _store(dir);
-    await _enqueue(store);
-    final reports = _FakeReports()
-      ..error = const ReportException('Network error.');
-    final now = DateTime(2026, 12, 21, 12);
+  test(
+    'failed flush records attempt, backoff blocks retry, force retries',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('fixly_outbox_');
+      addTearDown(() => dir.delete(recursive: true));
+      final store = await _store(dir);
+      await _enqueue(store);
+      final reports = _FakeReports()
+        ..error = const ReportException(
+          'Network error.',
+          kind: ReportErrorKind.network,
+        );
+      final now = DateTime(2026, 12, 21, 12);
 
-    expect(
-      await store.flushPending(reports, citizenId: 'citizen-1', now: now),
-      0,
-    );
-    final queued = store.pendingReports.single;
-    expect(queued.attempts, 1);
-    expect(queued.state, PendingState.pending);
-    expect(queued.nextRetryAt, now.add(const Duration(seconds: 30)));
+      expect(
+        await store.flushPending(reports, citizenId: 'citizen-1', now: now),
+        0,
+      );
+      final queued = store.pendingReports.single;
+      expect(queued.attempts, 1);
+      expect(queued.state, PendingState.pending);
+      expect(queued.nextRetryAt, now.add(const Duration(seconds: 30)));
 
-    // Inside the backoff window: skipped even though network is back.
-    reports.error = null;
-    expect(
-      await store.flushPending(
-        reports,
-        citizenId: 'citizen-1',
-        now: now.add(const Duration(seconds: 10)),
-      ),
-      0,
-    );
-    // Manual retry ignores backoff and submits with the queued id.
-    expect(
-      await store.flushPending(reports, citizenId: 'citizen-1', force: true),
-      1,
-    );
-    expect(store.pendingCount.value, 0);
-    expect(reports.createdIds.single, queued.id);
-  });
+      // Inside the backoff window: skipped even though network is back.
+      reports.error = null;
+      expect(
+        await store.flushPending(
+          reports,
+          citizenId: 'citizen-1',
+          now: now.add(const Duration(seconds: 10)),
+        ),
+        0,
+      );
+      // Manual retry ignores backoff and submits with the queued id.
+      expect(
+        await store.flushPending(reports, citizenId: 'citizen-1', force: true),
+        1,
+      );
+      expect(store.pendingCount.value, 0);
+      expect(reports.createdIds.single, queued.id);
+    },
+  );
 
   test('permission error is terminal; restart recovers state', () async {
     final dir = await Directory.systemTemp.createTemp('fixly_outbox_');
@@ -155,6 +158,8 @@ void main() {
     final reports = _FakeReports()
       ..error = const ReportException(
         'Your account does not have permission to do that.',
+        kind: ReportErrorKind.permission,
+        code: 'permission-denied',
       );
     await store.flushPending(reports, citizenId: 'citizen-1');
     expect(store.pendingReports.single.isTerminal, isTrue);
@@ -178,7 +183,10 @@ void main() {
     final store = await _store(dir);
     await _enqueue(store);
     final reports = _FakeReports()
-      ..error = const ReportException('Network error.');
+      ..error = const ReportException(
+        'Network error.',
+        kind: ReportErrorKind.network,
+      );
     for (var i = 0; i < outboxMaxAttempts; i++) {
       await store.flushPending(reports, citizenId: 'citizen-1', force: true);
     }
@@ -202,64 +210,73 @@ void main() {
 }
 
 void _idempotentCreateTests() {
-  Map<String, dynamic> doc({String citizenId = 'citizen-1', String category = 'Pothole'}) =>
-      buildReportDocument(
-        citizenId: citizenId,
-        citizenName: 'Citizen One',
-        category: category,
-        locality: 'Johar Town, Lahore',
-        description: '',
-        source: 'photo',
-        now: DateTime(2026, 12, 21),
-      );
+  Map<String, dynamic> doc({
+    String citizenId = 'citizen-1',
+    String category = 'Pothole',
+  }) => buildReportDocument(
+    citizenId: citizenId,
+    citizenName: 'Citizen One',
+    category: category,
+    locality: 'Johar Town, Lahore',
+    description: '',
+    source: 'photo',
+    now: DateTime(2026, 12, 21),
+  );
 
   test('write-success/ack-loss/replay creates exactly one document', () async {
     final store = <String, Map<String, dynamic>>{};
     var writes = 0;
     Future<void> attempt() => runIdempotentCreate(
-          readExisting: () async => store['stable-id'],
-          write: () {
-            writes++;
-            store['stable-id'] = doc();
-          },
-          document: doc(),
-        );
+      readExisting: () async => store['stable-id'],
+      write: () {
+        writes++;
+        store['stable-id'] = doc();
+      },
+      document: doc(),
+    );
     await attempt(); // write succeeds, acknowledgement lost
     await attempt(); // queued replay with the same stable id
     expect(writes, 1);
     expect(store.length, 1);
   });
 
-  test('replay after report progressed still succeeds without writing', () async {
-    final existing = doc()
-      ..['status'] = 'assigned'
-      ..['assignedEmployeeId'] = 'emp-1'
-      ..['department'] = 'Sanitation'; // routing changed since first write
-    var writes = 0;
-    await runIdempotentCreate(
-      readExisting: () async => existing,
-      write: () => writes++,
-      document: doc(),
-    );
-    expect(writes, 0);
-    expect(existing['status'], 'assigned');
-  });
-
-  test('id collision with different owner/payload is terminal, no overwrite',
-      () async {
-    final existing = doc(citizenId: 'citizen-2', category: 'Garbage');
-    var writes = 0;
-    await expectLater(
-      runIdempotentCreate(
+  test(
+    'replay after report progressed still succeeds without writing',
+    () async {
+      final existing = doc()
+        ..['status'] = 'assigned'
+        ..['assignedEmployeeId'] = 'emp-1'
+        ..['department'] = 'Sanitation'; // routing changed since first write
+      var writes = 0;
+      await runIdempotentCreate(
         readExisting: () async => existing,
         write: () => writes++,
         document: doc(),
-      ),
-      throwsA(isA<ReportException>().having((e) => e.terminal, 'terminal', isTrue)),
-    );
-    expect(writes, 0);
-    expect(existing['citizenId'], 'citizen-2');
-  });
+      );
+      expect(writes, 0);
+      expect(existing['status'], 'assigned');
+    },
+  );
+
+  test(
+    'id collision with different owner/payload is terminal, no overwrite',
+    () async {
+      final existing = doc(citizenId: 'citizen-2', category: 'Garbage');
+      var writes = 0;
+      await expectLater(
+        runIdempotentCreate(
+          readExisting: () async => existing,
+          write: () => writes++,
+          document: doc(),
+        ),
+        throwsA(
+          isA<ReportException>().having((e) => e.terminal, 'terminal', isTrue),
+        ),
+      );
+      expect(writes, 0);
+      expect(existing['citizenId'], 'citizen-2');
+    },
+  );
 
   test('locality fields survive failed flush and reach retry', () async {
     final dir = await Directory.systemTemp.createTemp('fixly-outbox-loc');

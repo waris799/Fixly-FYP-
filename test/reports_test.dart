@@ -483,6 +483,12 @@ void main() {
   test('friendlyReportError maps permission and network failures', () {
     expect(friendlyReportError('permission-denied'), contains('permission'));
     expect(friendlyReportError('unavailable'), contains('Network error'));
+    expect(reportErrorKindForCode('unavailable'), ReportErrorKind.network);
+    expect(
+      reportErrorKindForCode('permission-denied'),
+      ReportErrorKind.permission,
+    );
+    expect(reportErrorKindForCode('invalid-argument'), ReportErrorKind.other);
   });
 
   testWidgets('photo flow submits a real report and shows its short id', (

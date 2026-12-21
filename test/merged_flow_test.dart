@@ -135,6 +135,11 @@ class FakeLocationService implements LocationService {
   Future<GeoFix?> currentFix() async => fix;
 }
 
+class ThrowingPermissionGateway extends FakePermissionGateway {
+  @override
+  Future<bool> cameraGranted() async => throw StateError('plugin');
+}
+
 class FakePermissionGateway implements PermissionGateway {
   FakePermissionGateway({
     this.camera = true,
@@ -429,6 +434,8 @@ void main() {
     final reports = FakeReportService()
       ..createError = const ReportException(
         'Network error. Check your connection and try again.',
+        kind: ReportErrorKind.network,
+        code: 'unavailable',
       );
     await tester.pumpWidget(
       wrap(
@@ -530,8 +537,9 @@ void main() {
     expect(find.text('Dashcam preview'), findsWidgets);
   });
 
-  testWidgets('locality textbox auto-fills from GPS reverse geocode',
-      (tester) async {
+  testWidgets('locality textbox auto-fills from GPS reverse geocode', (
+    tester,
+  ) async {
     await tester.pumpWidget(
       wrap(
         PhotoAiReviewScreen(
@@ -570,8 +578,27 @@ void main() {
     expect(field.obscureText, isTrue);
   });
 
-  testWidgets('already-granted camera permission skips every prompt',
-      (tester) async {
+  testWidgets('permission check failure shows prompt, not spinner trap', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      wrap(
+        CameraPermissionScreen(
+          flow: PermissionFlow.photoCamera,
+          reportService: FakeReportService(),
+          profile: citizen,
+          permissions: ThrowingPermissionGateway(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.textContaining('Allow Fixly'), findsOneWidget);
+  });
+
+  testWidgets('already-granted camera permission skips every prompt', (
+    tester,
+  ) async {
     final gateway = FakePermissionGateway(
       cameraAlreadyGranted: true,
       locationAlreadyGranted: true,

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../models/report.dart';
@@ -343,9 +345,32 @@ List<Report> sortReportsNewestFirst(List<Report> reports) {
   return sorted;
 }
 
+/// Why a report write failed. Only [network] means "could not reach
+/// Firestore" and may be queued for automatic resend; every other
+/// kind (permission/rules, validation, auth) will fail identically
+/// on retry, so it must be shown to the citizen as-is instead of
+/// being disguised as "you are offline / reconnect".
+enum ReportErrorKind { network, permission, other }
+
+/// Classifies a Firestore error [code]. Pure and unit tested.
+ReportErrorKind reportErrorKindForCode(String code) {
+  return switch (code) {
+    'unavailable' ||
+    'deadline-exceeded' ||
+    'cancelled' => ReportErrorKind.network,
+    'permission-denied' || 'unauthenticated' => ReportErrorKind.permission,
+    _ => ReportErrorKind.other,
+  };
+}
+
 /// User-facing report failure. [message] is safe to show as-is.
 class ReportException implements Exception {
-  const ReportException(this.message, {this.terminal = false});
+  const ReportException(
+    this.message, {
+    this.terminal = false,
+    this.kind = ReportErrorKind.other,
+    this.code,
+  });
 
   final String message;
 
@@ -353,6 +378,15 @@ class ReportException implements Exception {
   /// already exists with a different owner/payload). The offline
   /// outbox stops automatic retries for terminal failures.
   final bool terminal;
+
+  final ReportErrorKind kind;
+
+  /// Raw Firestore error code, when the failure came from Firestore.
+  final String? code;
+
+  /// True only for a reachability failure that is worth queueing in
+  /// the offline outbox and resending automatically on reconnect.
+  bool get queueableOffline => kind == ReportErrorKind.network && !terminal;
 
   @override
   String toString() => message;
@@ -367,6 +401,9 @@ String friendlyReportError(String code) {
     'permission-denied' =>
       'Your account does not have permission to do that. '
           'Contact support or your department administrator.',
+    'unauthenticated' => 'Your session has expired. Sign in again.',
+    'invalid-argument' || 'failed-precondition' =>
+      'This report could not be accepted. Check the details and try again.',
     'not-found' => 'This report no longer exists.',
     _ => 'Something went wrong. Please try again.',
   };
@@ -500,6 +537,10 @@ abstract class ReportService {
 ///
 /// Constructing it does not touch Firebase: the SDK singleton is
 /// resolved lazily inside each call.
+/// Upper bound for one report submission attempt before it is
+/// treated as a (queueable) network failure.
+const Duration submitTimeout = Duration(seconds: 20);
+
 class FirebaseReportService implements ReportService {
   FirebaseReportService({FirebaseFirestore? firestore})
     : _firestoreOverride = firestore;
@@ -586,7 +627,7 @@ class FirebaseReportService implements ReportService {
         routingPriority: rule?.priority,
       );
       if (reportId == null) {
-        final doc = await _reports.add(document);
+        final doc = await _reports.add(document).timeout(submitTimeout);
         return doc.id;
       }
       // Create-if-absent transaction: a plain set() retry would be
@@ -596,19 +637,35 @@ class FirebaseReportService implements ReportService {
       // owner+payload and succeed without writing; a mismatch is a
       // terminal id collision.
       final ref = _reports.doc(reportId);
-      await _firestore.runTransaction((transaction) async {
-        await runIdempotentCreate(
-          readExisting: () async {
-            final snapshot = await transaction.get(ref);
-            return snapshot.exists ? snapshot.data() : null;
-          },
-          write: () => transaction.set(ref, document),
-          document: document,
-        );
-      });
+      // Transactions do not queue locally like a plain set(): offline
+      // or on a dead network they fail/hang, so bound the wait. The
+      // stable reportId makes a timed-out attempt safe to replay
+      // from the offline outbox without duplicating the report.
+      await _firestore
+          .runTransaction((transaction) async {
+            await runIdempotentCreate(
+              readExisting: () async {
+                final snapshot = await transaction.get(ref);
+                return snapshot.exists ? snapshot.data() : null;
+              },
+              write: () => transaction.set(ref, document),
+              document: document,
+            );
+          })
+          .timeout(submitTimeout);
       return reportId;
+    } on TimeoutException {
+      throw const ReportException(
+        'Network error. Check your connection and try again.',
+        kind: ReportErrorKind.network,
+        code: 'deadline-exceeded',
+      );
     } on FirebaseException catch (e) {
-      throw ReportException(friendlyReportError(e.code));
+      throw ReportException(
+        friendlyReportError(e.code),
+        kind: reportErrorKindForCode(e.code),
+        code: e.code,
+      );
     }
   }
 
@@ -655,11 +712,21 @@ class FirebaseReportService implements ReportService {
         // Rules require updatedAt == request.time on updates.
         'updatedAt': FieldValue.serverTimestamp(),
         'history': FieldValue.arrayUnion([
-          buildHistoryEntry(status: status, by: by, byUid: byUid, note: note, now: now),
+          buildHistoryEntry(
+            status: status,
+            by: by,
+            byUid: byUid,
+            note: note,
+            now: now,
+          ),
         ]),
       });
     } on FirebaseException catch (e) {
-      throw ReportException(friendlyReportError(e.code));
+      throw ReportException(
+        friendlyReportError(e.code),
+        kind: reportErrorKindForCode(e.code),
+        code: e.code,
+      );
     }
   }
 }

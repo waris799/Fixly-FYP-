@@ -316,10 +316,7 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
     final store = widget.localStore;
     if (capture != null && store != null) {
       try {
-        evidencePath = await store.retainEvidence(
-          capture.file.path,
-          reportId,
-        );
+        evidencePath = await store.retainEvidence(capture.file.path, reportId);
         photoHash = await store.hashEvidence(evidencePath);
       } catch (_) {
         // Evidence retention is best effort; the report still goes.
@@ -357,10 +354,12 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
         ),
       );
     } on ReportException catch (e) {
-      // Offline queue: keep the report on device and tell the
-      // citizen it will send when the connection returns, instead
-      // of losing the capture to a network error.
-      if (store != null) {
+      // Offline queue ONLY for a reachability failure. A permission /
+      // rules / validation failure while online must be shown as
+      // itself: queueing it used to tell an online citizen "No
+      // connection right now... when you reconnect", and the queued
+      // copy then failed identically on every flush.
+      if (e.queueableOffline && store != null) {
         await store.enqueue(
           id: reportId,
           citizenId: profile.uid,
@@ -617,10 +616,11 @@ class PhotoSentScreen extends StatelessWidget {
               SectionHeader(
                 title: queued ? 'Report queued' : 'Report sent',
                 subtitle: queued
-                    ? 'No connection right now. Your $category report is '
-                          'saved on this device and will be sent to '
+                    ? 'Fixly could not be reached just now. Your '
+                          '$category report is saved on this device and '
+                          'will be sent to '
                           '${department ?? 'the responsible department'} '
-                          'automatically when you reconnect.'
+                          'automatically when the connection returns.'
                     : reportId == null
                     ? 'Your $category report was assigned to the '
                           'responsible department. Follow its progress in '
