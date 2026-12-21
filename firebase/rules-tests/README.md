@@ -1,0 +1,27 @@
+# Firestore rules tests
+
+Emulator tests for `../firestore.rules` (phase 2 candidate):
+the 112-case matrix from the 2026-12-21 phase-2 audit
+(28 allow / 84 deny) plus extra phase-2 cases.
+
+## Run
+
+Needs a Firestore emulator and Java 17+ for the emulator jar.
+Pinned toolchain (proven in this repo's sandbox):
+`firebase-tools` 13.35.1, `@firebase/rules-unit-testing` 6.0.0,
+`firebase` 13.5.1, emulator jar `cloud-firestore-emulator-v1.19.8.jar`.
+
+```sh
+cd firebase/rules-tests
+npm install
+# terminal 1: emulator (bind ::1; localhost resolves to it)
+java -jar cloud-firestore-emulator-v1.19.8.jar \
+  --host ::1 --port 18085 --project_id fixly-rules-test
+# terminal 2:
+NO_PROXY=localhost FIRESTORE_EMULATOR_HOST=localhost:18085 npm test
+```
+
+Expected: `RESULT: 130 passed, 0 failed, 130 total`, with no
+"maximum of 1000 expressions" errors in the output (a deny case
+passing only because evaluation blew the expression limit is a bug,
+not a pass — grep the output for `1000`).
