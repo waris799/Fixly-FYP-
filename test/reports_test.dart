@@ -70,6 +70,11 @@ class FakeReportService implements ReportService {
     double? latitude,
     double? longitude,
     double? gpsAccuracyM,
+    DateTime? gpsCapturedAt,
+    bool gpsMocked = false,
+    bool localityVerified = false,
+    String localitySource = 'citizen-text',
+    List<String> gpsFlags = const [],
     String? photoHash,
     String? reportId,
   }) async {

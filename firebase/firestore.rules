@@ -157,6 +157,8 @@ service cloud.firestore {
           'citizenId', 'citizenName', 'category', 'department',
           'routingRuleId', 'routingPriority',
           'locality', 'latitude', 'longitude', 'gpsAccuracyM',
+          'gpsCapturedAt', 'gpsMocked', 'gpsFlags',
+          'localityVerified', 'localitySource',
           'description', 'source', 'status', 'severity',
           'assignedEmployeeId', 'assignedEmployeeName',
           'createdAt', 'updatedAt', 'history', 'photoUrl', 'photoHash'
@@ -188,6 +190,17 @@ service cloud.firestore {
             || (data.gpsAccuracyM is number
                 && data.gpsAccuracyM >= 0
                 && data.gpsAccuracyM <= 100000))
+        && (data.get('gpsCapturedAt', null) == null
+            || isPlausibleTimestamp(data.gpsCapturedAt))
+        && data.get('gpsMocked', false) is bool
+        && data.get('localityVerified', false) is bool
+        // Verified locality cannot be claimed with mocked GPS.
+        && !(data.get('localityVerified', false) == true
+            && data.get('gpsMocked', false) == true)
+        && data.get('localitySource', 'citizen-text') in
+            ['gps-reverse-geocode', 'citizen-text', 'gallery-manual']
+        && data.get('gpsFlags', []) is list
+        && data.get('gpsFlags', []).size() <= 4
         && (data.get('photoHash', null) == null
             || (data.photoHash is string
                 && data.photoHash.matches('^[0-9a-f]{64}$')))

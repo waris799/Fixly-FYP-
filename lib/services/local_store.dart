@@ -30,6 +30,11 @@ class PendingReport {
     this.latitude,
     this.longitude,
     this.gpsAccuracyM,
+    this.gpsCapturedAt,
+    this.gpsMocked = false,
+    this.localityVerified = false,
+    this.localitySource = 'citizen-text',
+    this.gpsFlags = const [],
     this.photoHash,
     this.evidencePath,
   });
@@ -47,6 +52,11 @@ class PendingReport {
   final double? latitude;
   final double? longitude;
   final double? gpsAccuracyM;
+  final DateTime? gpsCapturedAt;
+  final bool gpsMocked;
+  final bool localityVerified;
+  final String localitySource;
+  final List<String> gpsFlags;
   final String? photoHash;
 
   /// Retained evidence file on this device, when there is one.
@@ -64,6 +74,11 @@ class PendingReport {
     'latitude': latitude,
     'longitude': longitude,
     'gpsAccuracyM': gpsAccuracyM,
+    'gpsCapturedAt': gpsCapturedAt?.toIso8601String(),
+    'gpsMocked': gpsMocked,
+    'localityVerified': localityVerified,
+    'localitySource': localitySource,
+    'gpsFlags': gpsFlags,
     'photoHash': photoHash,
     'evidencePath': evidencePath,
   };
@@ -81,6 +96,12 @@ class PendingReport {
     latitude: (json['latitude'] as num?)?.toDouble(),
     longitude: (json['longitude'] as num?)?.toDouble(),
     gpsAccuracyM: (json['gpsAccuracyM'] as num?)?.toDouble(),
+    gpsCapturedAt: DateTime.tryParse(json['gpsCapturedAt'] as String? ?? ''),
+    gpsMocked: json['gpsMocked'] as bool? ?? false,
+    localityVerified: json['localityVerified'] as bool? ?? false,
+    localitySource: json['localitySource'] as String? ?? 'citizen-text',
+    gpsFlags:
+        (json['gpsFlags'] as List?)?.whereType<String>().toList() ?? const [],
     photoHash: json['photoHash'] as String?,
     evidencePath: json['evidencePath'] as String?,
   );
@@ -207,6 +228,11 @@ class LocalStore {
     double? latitude,
     double? longitude,
     double? gpsAccuracyM,
+    DateTime? gpsCapturedAt,
+    bool gpsMocked = false,
+    bool localityVerified = false,
+    String localitySource = 'citizen-text',
+    List<String> gpsFlags = const [],
     String? photoHash,
     String? evidencePath,
   }) async {
@@ -222,6 +248,11 @@ class LocalStore {
       latitude: latitude,
       longitude: longitude,
       gpsAccuracyM: gpsAccuracyM,
+      gpsCapturedAt: gpsCapturedAt,
+      gpsMocked: gpsMocked,
+      localityVerified: localityVerified,
+      localitySource: localitySource,
+      gpsFlags: gpsFlags,
       photoHash: photoHash,
       evidencePath: evidencePath,
     );
@@ -258,6 +289,11 @@ class LocalStore {
           latitude: report.latitude,
           longitude: report.longitude,
           gpsAccuracyM: report.gpsAccuracyM,
+          gpsCapturedAt: report.gpsCapturedAt,
+          gpsMocked: report.gpsMocked,
+          localityVerified: report.localityVerified,
+          localitySource: report.localitySource,
+          gpsFlags: report.gpsFlags,
           photoHash: report.photoHash,
         );
         _pending = _pending.where((r) => r.id != report.id).toList();

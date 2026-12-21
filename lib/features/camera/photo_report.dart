@@ -252,7 +252,14 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
   Future<void> _send() async {
     final category = _category;
     if (category == null) return;
-    final locality = _localityController.text.trim();
+    final now = DateTime.now();
+    final resolved = resolveLocality(
+      citizenLocality: _localityController.text,
+      fix: _fix,
+      fromGallery: widget.capture?.source == CaptureSource.gallery,
+      now: now,
+    );
+    final locality = resolved.locality;
     if (locality.isEmpty) {
       setState(
         () => _error =
@@ -307,6 +314,11 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
         latitude: _fix?.latitude,
         longitude: _fix?.longitude,
         gpsAccuracyM: _fix?.accuracyM,
+        gpsCapturedAt: _fix?.capturedAt,
+        gpsMocked: _fix?.isMocked ?? false,
+        localityVerified: resolved.verified,
+        localitySource: resolved.source,
+        gpsFlags: _fix?.flagsAt(now) ?? const ['no-gps'],
         photoHash: photoHash,
       );
       if (!mounted) return;
@@ -334,6 +346,11 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
           latitude: _fix?.latitude,
           longitude: _fix?.longitude,
           gpsAccuracyM: _fix?.accuracyM,
+          gpsCapturedAt: _fix?.capturedAt,
+          gpsMocked: _fix?.isMocked ?? false,
+          localityVerified: resolved.verified,
+          localitySource: resolved.source,
+          gpsFlags: _fix?.flagsAt(now) ?? const ['no-gps'],
           photoHash: photoHash,
           evidencePath: evidencePath,
         );
@@ -451,7 +468,9 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
                       _fix == null
                           ? 'GPS unavailable. The locality above is what '
                                 'the department will use.'
-                          : 'GPS attached: ${_fix!.label}',
+                          : 'GPS attached: ${_fix!.label}'
+                                '${_fix!.reverseLocality == null ? '' : ' · ${_fix!.reverseLocality}'}'
+                                '${_fix!.isMocked ? ' · mock location flagged' : ''}',
                       style: const TextStyle(
                         fontSize: 13,
                         color: FixlyColors.sub,
