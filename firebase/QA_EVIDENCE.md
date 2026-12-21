@@ -99,3 +99,25 @@ Raw summaries:
 
 GitHub Actions still has no runs for this branch; CI unverified.
 Main and live Firebase rules untouched; merge/publish on hold.
+
+## Reconciliation rerun (2026-12-21 evening)
+
+Local union tree already contains main a2d9204 as ancestor
+(merge-base = a2d9204; `git merge origin/main` = Already up to date).
+Remote codex/fixly-integration history diverged via snapshot pushes;
+tree content includes main's 9 short-work commits. Sole textual merge
+conflict vs main history: lib/features/camera/photo_report.dart,
+resolved toward integration (stable UUID + locality metadata).
+
+Raw summaries on reconciled tree:
+- flutter analyze: exit 0, No issues found! (7.8s)
+- flutter test: exit 0, 00:38 +99: All tests passed!
+- web-admin npm ci + npm run build: exit 0, built in 5.11s
+- emulator rules: RESULT: 134 passed, 0 failed, 134 total
+- emulator locality: RESULT: 15 passed, 0 failed, 15 total
+- expression-limit grep 1000: 0
+
+Fresh-clone limitation: exact-head fresh clone execution was blocked
+by an execution-risk check in earlier runs; goldens were
+content-compared identical and tests ran on the content-identical
+local tree. CI/Actions still unverified. Main/live rules untouched.
