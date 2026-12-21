@@ -121,3 +121,26 @@ Fresh-clone limitation: exact-head fresh clone execution was blocked
 by an execution-risk check in earlier runs; goldens were
 content-compared identical and tests ran on the content-identical
 local tree. CI/Actions still unverified. Main/live rules untouched.
+
+## Main reconciliation merge (2026-12-21 evening)
+
+True two-parent merge commit `5f5df7c` on codex/fixly-integration
+(PR #3, merge method): parents `ee29018` (integration) +
+`3bb406c` (reconcile branch; its parent is main `a2d9204`, sole
+change photo_report.dart aligned to integration version to resolve
+the only textual conflict). Direct parents ee29018+a2d9204 were not
+achievable with the available connector (no Git Data API; PR merge
+of main itself conflicts on photo_report). Main a2d9204 is now an
+ancestor: compare zero behind. Merge commit stats empty: tree
+identical to ee29018.
+
+Rerun at merge head (tree-identical local union tree; fresh-clone
+execution still blocked by execution-risk check):
+- flutter analyze: exit 0, No issues found! (41.6s)
+- flutter test: exit 0, 00:37 +99: All tests passed!
+- web-admin npm run build: exit 0, built in 5.34s
+- emulator rules: RESULT: 134 passed, 0 failed, 134 total
+- emulator locality: RESULT: 15 passed, 0 failed, 15 total
+- expression-limit grep: 0
+
+CI/Actions still unverified. Main/live rules untouched.
