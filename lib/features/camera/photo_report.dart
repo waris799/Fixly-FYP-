@@ -217,6 +217,8 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
   String? _error;
   GeoFix? _fix;
   bool _fixRequested = false;
+  bool _fixLoading = false;
+  bool _localityAutoFilled = false;
 
   bool get _live => widget.reportService != null && widget.profile != null;
 
@@ -232,8 +234,24 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
     super.initState();
     if (_live && widget.locationService != null) {
       _fixRequested = true;
+      _fixLoading = true;
       widget.locationService!.currentFix().then((fix) {
-        if (mounted) setState(() => _fix = fix);
+        if (!mounted) return;
+        setState(() {
+          _fix = fix;
+          _fixLoading = false;
+          // Auto-fill the locality textbox from the reverse-geocoded
+          // GPS fix so the citizen does not have to type it. Only
+          // when the box is still empty: never overwrite text the
+          // citizen already entered. The value stays editable.
+          final reverse = fix?.reverseLocality?.trim();
+          if (reverse != null &&
+              reverse.isNotEmpty &&
+              _localityController.text.trim().isEmpty) {
+            _localityController.text = reverse;
+            _localityAutoFilled = true;
+          }
+        });
       });
     }
   }
@@ -464,7 +482,9 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
               Row(
                 children: [
                   Icon(
-                    _fix == null
+                    _fixLoading
+                        ? Icons.gps_not_fixed_outlined
+                        : _fix == null
                         ? Icons.location_off_outlined
                         : Icons.gps_fixed_outlined,
                     size: 18,
@@ -473,12 +493,16 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      _fix == null
+                      _fixLoading
+                          ? 'Getting your location… the locality will '
+                                'fill in automatically.'
+                          : _fix == null
                           ? 'GPS unavailable. The locality above is what '
                                 'the department will use.'
                           : 'GPS attached: ${_fix!.label}'
                                 '${_fix!.reverseLocality == null ? '' : ' · ${_fix!.reverseLocality}'}'
-                                '${_fix!.isMocked ? ' · mock location flagged' : ''}',
+                                '${_fix!.isMocked ? ' · mock location flagged' : ''}'
+                                '${_localityAutoFilled ? ' · locality auto-filled, edit if wrong' : ''}',
                       style: const TextStyle(
                         fontSize: 13,
                         color: FixlyColors.sub,

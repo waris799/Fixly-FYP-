@@ -104,7 +104,16 @@ class GeolocatorLocationService implements LocationService {
             .timeout(geocodeTimeLimit);
         if (marks.isNotEmpty) {
           final m = marks.first;
-          final parts = [m.subLocality, m.locality]
+          // Fall back through wider placemark fields: some areas
+          // return no subLocality/locality, which left the locality
+          // box empty even with a good GPS fix.
+          final parts = [
+            m.subLocality,
+            m.locality,
+            if (m.subLocality == null && m.locality == null) m.thoroughfare,
+            if (m.locality == null) m.subAdministrativeArea,
+            if (m.locality == null) m.administrativeArea,
+          ]
               .where((e) => e != null && e.trim().isNotEmpty)
               .map((e) => e!.trim())
               .toSet()

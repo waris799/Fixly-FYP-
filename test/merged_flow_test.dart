@@ -506,4 +506,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Dashcam preview'), findsWidgets);
   });
+
+  testWidgets('locality textbox auto-fills from GPS reverse geocode',
+      (tester) async {
+    await tester.pumpWidget(
+      wrap(
+        PhotoAiReviewScreen(
+          reportService: FakeReportService(),
+          profile: citizen,
+          locationService: FakeLocationService(
+            GeoFix(
+              latitude: 31.48,
+              longitude: 74.32,
+              accuracyM: 9,
+              capturedAt: DateTime.now(),
+              reverseLocality: 'Model Town, Lahore',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField).first);
+    expect(field.controller!.text, 'Model Town, Lahore');
+    expect(find.textContaining('locality auto-filled'), findsOneWidget);
+  });
 }
