@@ -599,18 +599,6 @@ class _CitizenAccountScreenState extends State<CitizenAccountScreen> {
             title: 'Email',
             subtitle: profile?.email ?? 'mahad@example.com',
           ),
-          const SizedBox(height: 12),
-          const DetailRow(
-            icon: Icons.location_on_outlined,
-            title: 'Home locality',
-            subtitle: 'Model Town, Lahore',
-          ),
-          const SizedBox(height: 12),
-          const DetailRow(
-            icon: Icons.notifications_outlined,
-            title: 'Notifications',
-            subtitle: 'Repair updates and verification requests',
-          ),
           const SizedBox(height: 28),
           if (_error != null) ...[
             InfoBanner(
