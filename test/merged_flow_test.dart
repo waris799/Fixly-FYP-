@@ -136,16 +136,37 @@ class FakeLocationService implements LocationService {
 }
 
 class FakePermissionGateway implements PermissionGateway {
-  FakePermissionGateway({this.camera = true, this.location = true});
+  FakePermissionGateway({
+    this.camera = true,
+    this.location = true,
+    this.cameraAlreadyGranted = false,
+    this.locationAlreadyGranted = false,
+  });
   final bool camera;
   final bool location;
+  final bool cameraAlreadyGranted;
+  final bool locationAlreadyGranted;
   int settingsCalls = 0;
+  int cameraRequests = 0;
+  int locationRequests = 0;
 
   @override
-  Future<bool> requestCamera() async => camera;
+  Future<bool> cameraGranted() async => cameraAlreadyGranted;
 
   @override
-  Future<bool> requestLocation() async => location;
+  Future<bool> locationGranted() async => locationAlreadyGranted;
+
+  @override
+  Future<bool> requestCamera() async {
+    cameraRequests++;
+    return camera;
+  }
+
+  @override
+  Future<bool> requestLocation() async {
+    locationRequests++;
+    return location;
+  }
 
   @override
   Future<bool> openSettings() async {
@@ -480,6 +501,7 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('While using the app'));
     await tester.pumpAndSettle();
     expect(find.text('Access needed'), findsOneWidget);
@@ -499,6 +521,7 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('While using the app'));
     await tester.pumpAndSettle();
     expect(find.textContaining("device's location"), findsOneWidget);
@@ -530,5 +553,42 @@ void main() {
     final field = tester.widget<TextField>(find.byType(TextField).first);
     expect(field.controller!.text, 'Model Town, Lahore');
     expect(find.textContaining('locality auto-filled'), findsOneWidget);
+  });
+
+  testWidgets('password eye button toggles visibility', (tester) async {
+    await tester.pumpWidget(wrap(const SignInScreen()));
+    await tester.enterText(find.byType(TextField).last, 'secret123');
+    var field = tester.widget<TextField>(find.byType(TextField).last);
+    expect(field.obscureText, isTrue);
+    await tester.tap(find.byTooltip('Show password'));
+    await tester.pumpAndSettle();
+    field = tester.widget<TextField>(find.byType(TextField).last);
+    expect(field.obscureText, isFalse);
+    await tester.tap(find.byTooltip('Hide password'));
+    await tester.pumpAndSettle();
+    field = tester.widget<TextField>(find.byType(TextField).last);
+    expect(field.obscureText, isTrue);
+  });
+
+  testWidgets('already-granted camera permission skips every prompt',
+      (tester) async {
+    final gateway = FakePermissionGateway(
+      cameraAlreadyGranted: true,
+      locationAlreadyGranted: true,
+    );
+    await tester.pumpWidget(
+      wrap(
+        CameraPermissionScreen(
+          reportService: FakeReportService(),
+          profile: citizen,
+          permissions: gateway,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Allow Fixly'), findsNothing);
+    expect(find.text('Dashcam preview'), findsWidgets);
+    expect(gateway.cameraRequests, 0);
+    expect(gateway.locationRequests, 0);
   });
 }

@@ -21,7 +21,7 @@ enum PermissionFlow { dashcam, photoCamera, photoGallery }
 /// [PermissionRecoveryScreen]; the photo flows then open the real
 /// camera/gallery. In mock mode (screenshots/interface states) it
 /// navigates the wireframe flow without touching the platform.
-class CameraPermissionScreen extends StatelessWidget {
+class CameraPermissionScreen extends StatefulWidget {
   const CameraPermissionScreen({
     super.key,
     this.flow = PermissionFlow.dashcam,
@@ -44,11 +44,48 @@ class CameraPermissionScreen extends StatelessWidget {
   /// Permission gateway; defaults to the real plugin in live mode.
   final PermissionGateway? permissions;
 
+  @override
+  State<CameraPermissionScreen> createState() =>
+      _CameraPermissionScreenState();
+}
+
+class _CameraPermissionScreenState extends State<CameraPermissionScreen> {
+  bool _checking = false;
+
+  PermissionFlow get flow => widget.flow;
+  ReportService? get reportService => widget.reportService;
+  AuthUserProfile? get profile => widget.profile;
+  LocationService? get locationService => widget.locationService;
+  LocalStore? get localStore => widget.localStore;
+  PermissionGateway? get permissions => widget.permissions;
+
   bool get _live => reportService != null && profile != null;
 
+  PermissionGateway? get _gateway =>
+      permissions ?? (_live ? const PermissionHandlerGateway() : null);
+
+  @override
+  void initState() {
+    super.initState();
+    // Android remembers the citizen's choice: if camera access is
+    // already granted, skip every prompt (ours and the system's)
+    // and continue straight into the flow.
+    final gateway = _gateway;
+    if (gateway != null && flow != PermissionFlow.photoGallery) {
+      _checking = true;
+      gateway.cameraGranted().then((granted) {
+        if (!mounted) return;
+        if (granted) {
+          _continue();
+        } else {
+          setState(() => _checking = false);
+        }
+      });
+    }
+  }
+
   Future<void> _allowed(BuildContext context) async {
-    final gateway =
-        permissions ?? (_live ? const PermissionHandlerGateway() : null);
+    final gateway = _gateway;
     if (gateway != null && flow != PermissionFlow.photoGallery) {
       // The system photo picker needs no camera permission.
       final granted = await gateway.requestCamera();
@@ -63,6 +100,11 @@ class CameraPermissionScreen extends StatelessWidget {
       }
     }
     if (!context.mounted) return;
+    await _continue();
+  }
+
+  Future<void> _continue() async {
+    final context = this.context;
     switch (flow) {
       case PermissionFlow.dashcam:
         Navigator.of(context).pushReplacement(
@@ -106,6 +148,11 @@ class CameraPermissionScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (_checking) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
     return _PermissionPrompt(
       icon: Icons.camera_alt_outlined,
       question: 'Allow Fixly to take pictures and record video?',
@@ -141,6 +188,33 @@ class LocationPermissionScreen extends StatefulWidget {
 
 class _LocationPermissionScreenState extends State<LocationPermissionScreen> {
   bool _precise = true;
+  bool _checking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final gateway =
+        widget.permissions ?? (_live ? const PermissionHandlerGateway() : null);
+    if (gateway != null) {
+      _checking = true;
+      gateway.locationGranted().then((granted) {
+        if (!mounted) return;
+        if (granted) {
+          _continue();
+        } else {
+          setState(() => _checking = false);
+        }
+      });
+    }
+  }
+
+  void _continue() {
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => DashcamReadyScreen(liveCamera: _live),
+      ),
+    );
+  }
 
   bool get _live => widget.reportService != null && widget.profile != null;
 
@@ -169,6 +243,11 @@ class _LocationPermissionScreenState extends State<LocationPermissionScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_checking) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
     return _PermissionPrompt(
       icon: Icons.location_on_outlined,
       question: "Allow Fixly to access this device's location?",

@@ -62,6 +62,7 @@ class _SignInScreenState extends State<SignInScreen> {
   final _passwordController = TextEditingController();
   UserRole _role = UserRole.citizen;
   bool _busy = false;
+  bool _showPassword = false;
   String? _error;
 
   @override
@@ -195,7 +196,7 @@ class _SignInScreenState extends State<SignInScreen> {
             TextField(
               controller: _passwordController,
               enabled: !_busy,
-              obscureText: true,
+              obscureText: !_showPassword,
               autofillHints: const [AutofillHints.password],
               textInputAction: TextInputAction.done,
               onSubmitted: (_) {
@@ -204,10 +205,19 @@ class _SignInScreenState extends State<SignInScreen> {
               onChanged: (_) {
                 if (_error != null) setState(() => _error = null);
               },
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Password',
-                prefixIcon: Icon(Icons.lock_outline),
-                suffixIcon: Icon(Icons.visibility_outlined),
+                prefixIcon: const Icon(Icons.lock_outline),
+                suffixIcon: IconButton(
+                  tooltip: _showPassword ? 'Hide password' : 'Show password',
+                  icon: Icon(
+                    _showPassword
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                  ),
+                  onPressed: () =>
+                      setState(() => _showPassword = !_showPassword),
+                ),
               ),
             ),
             Align(
@@ -307,6 +317,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _busy = false;
+  bool _showPassword = false;
   String? _error;
 
   @override
@@ -414,7 +425,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
             TextField(
               controller: _passwordController,
               enabled: !_busy,
-              obscureText: true,
+              obscureText: !_showPassword,
               autofillHints: const [AutofillHints.newPassword],
               textInputAction: TextInputAction.done,
               onSubmitted: (_) {
@@ -423,9 +434,19 @@ class _SignUpScreenState extends State<SignUpScreen> {
               onChanged: (_) {
                 if (_error != null) setState(() => _error = null);
               },
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Password',
-                prefixIcon: Icon(Icons.lock_outline),
+                prefixIcon: const Icon(Icons.lock_outline),
+                suffixIcon: IconButton(
+                  tooltip: _showPassword ? 'Hide password' : 'Show password',
+                  icon: Icon(
+                    _showPassword
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                  ),
+                  onPressed: () =>
+                      setState(() => _showPassword = !_showPassword),
+                ),
               ),
             ),
             const SizedBox(height: 28),
