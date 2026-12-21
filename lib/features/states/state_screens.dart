@@ -13,14 +13,14 @@ import '../camera/photo_report.dart';
 /// Which flow asked for camera access, so allowing it continues correctly.
 enum PermissionFlow { dashcam, photoCamera, photoGallery }
 
-/// Android camera permission prompt (wireframe 07).
+/// Transient camera-permission gate.
 ///
-/// In the live app (report service + profile injected, or an
-/// explicit [permissions] gateway in tests) allowing issues the
-/// real Android permission request and a denial goes to
-/// [PermissionRecoveryScreen]; the photo flows then open the real
-/// camera/gallery. In mock mode (screenshots/interface states) it
-/// navigates the wireframe flow without touching the platform.
+/// There is deliberately no in-app permission dialog: entering this
+/// screen immediately issues the phone's official system permission
+/// popup (or skips straight through when Android already remembers
+/// a grant). A denial goes to [PermissionRecoveryScreen]. In mock
+/// mode (screenshots/interface states, no gateway) it only shows a
+/// neutral checking state and never imitates the system popup.
 class CameraPermissionScreen extends StatefulWidget {
   const CameraPermissionScreen({
     super.key,
@@ -66,48 +66,41 @@ class _CameraPermissionScreenState extends State<CameraPermissionScreen> {
   @override
   void initState() {
     super.initState();
-    // Android remembers the citizen's choice: if camera access is
-    // already granted, skip every prompt (ours and the system's)
-    // and continue straight into the flow.
-    final gateway = _gateway;
-    if (gateway != null && flow != PermissionFlow.photoGallery) {
-      _checking = true;
-      gateway
-          .cameraGranted()
-          .then((granted) {
-            if (!mounted) return;
-            // Always leave the checking spinner before continuing:
-            // the photo flow returns to this screen when the camera
-            // is cancelled / review is popped, and a stuck _checking
-            // left a permanent spinner with no way back.
-            setState(() => _checking = false);
-            if (granted) _continue();
-          })
-          .catchError((_) {
-            // A plugin error must not trap the citizen on a spinner;
-            // fall back to the normal prompt.
-            if (mounted) setState(() => _checking = false);
-          });
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => _request());
   }
 
-  Future<void> _allowed(BuildContext context) async {
+  /// Official system popup only — no custom in-app prompt. Android
+  /// remembers the citizen's choice, so an already-granted
+  /// permission skips the popup entirely.
+  Future<void> _request() async {
+    if (!mounted || _checking) return;
     final gateway = _gateway;
-    if (gateway != null && flow != PermissionFlow.photoGallery) {
-      // The system photo picker needs no camera permission.
-      final granted = await gateway.requestCamera();
-      if (!context.mounted) return;
-      if (!granted) {
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute<void>(
-            builder: (_) => PermissionRecoveryScreen(permissions: gateway),
-          ),
-        );
-        return;
-      }
+    if (gateway == null || flow == PermissionFlow.photoGallery) {
+      // Mock mode has no platform to ask; the system photo picker
+      // needs no camera permission.
+      if (gateway != null) await _continue();
+      return;
     }
-    if (!context.mounted) return;
-    await _continue();
+    setState(() => _checking = true);
+    bool granted;
+    try {
+      granted = await gateway.cameraGranted();
+      if (!granted) granted = await gateway.requestCamera();
+    } catch (_) {
+      // A plugin error must not trap the citizen on a spinner.
+      granted = false;
+    }
+    if (!mounted) return;
+    setState(() => _checking = false);
+    if (granted) {
+      await _continue();
+    } else {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => PermissionRecoveryScreen(permissions: gateway),
+        ),
+      );
+    }
   }
 
   Future<void> _continue() async {
@@ -159,21 +152,26 @@ class _CameraPermissionScreenState extends State<CameraPermissionScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_checking) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
-    }
-    return _PermissionPrompt(
-      icon: Icons.camera_alt_outlined,
-      question: 'Allow Fixly to take pictures and record video?',
-      onAllow: () => _allowed(context),
+    // Neutral waiting state while the official system popup is up;
+    // never a fake copy of that popup.
+    return const Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(height: 16),
+            Text('Checking camera access…'),
+          ],
+        ),
+      ),
     );
   }
 }
 
-/// Android location permission prompt (wireframe 08). Same live /
-/// mock split as [CameraPermissionScreen]: live mode issues the
-/// real request and continues to the dashcam with the real camera
-/// preview enabled.
+/// Transient location-permission gate. Same official-system-popup
+/// only behaviour as [CameraPermissionScreen]; on grant it
+/// continues to the dashcam.
 class LocationPermissionScreen extends StatefulWidget {
   const LocationPermissionScreen({
     super.key,
@@ -196,26 +194,41 @@ class LocationPermissionScreen extends StatefulWidget {
 }
 
 class _LocationPermissionScreenState extends State<LocationPermissionScreen> {
-  bool _precise = true;
   bool _checking = false;
+
+  bool get _live => widget.reportService != null && widget.profile != null;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _request());
+  }
+
+  /// Official system popup only (it offers Precise/Approximate
+  /// itself) — no custom in-app prompt.
+  Future<void> _request() async {
+    if (!mounted || _checking) return;
     final gateway =
         widget.permissions ?? (_live ? const PermissionHandlerGateway() : null);
-    if (gateway != null) {
-      _checking = true;
-      gateway
-          .locationGranted()
-          .then((granted) {
-            if (!mounted) return;
-            setState(() => _checking = false);
-            if (granted) _continue();
-          })
-          .catchError((_) {
-            if (mounted) setState(() => _checking = false);
-          });
+    if (gateway == null) return; // mock: neutral checking state only
+    setState(() => _checking = true);
+    bool granted;
+    try {
+      granted = await gateway.locationGranted();
+      if (!granted) granted = await gateway.requestLocation();
+    } catch (_) {
+      granted = false;
+    }
+    if (!mounted) return;
+    setState(() => _checking = false);
+    if (granted) {
+      _continue();
+    } else {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => PermissionRecoveryScreen(permissions: gateway),
+        ),
+      );
     }
   }
 
@@ -227,196 +240,17 @@ class _LocationPermissionScreenState extends State<LocationPermissionScreen> {
     );
   }
 
-  bool get _live => widget.reportService != null && widget.profile != null;
-
-  Future<void> _allowed() async {
-    final gateway =
-        widget.permissions ?? (_live ? const PermissionHandlerGateway() : null);
-    if (gateway != null) {
-      final granted = await gateway.requestLocation();
-      if (!mounted) return;
-      if (!granted) {
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute<void>(
-            builder: (_) => PermissionRecoveryScreen(permissions: gateway),
-          ),
-        );
-        return;
-      }
-    }
-    if (!mounted) return;
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(
-        builder: (_) => DashcamReadyScreen(liveCamera: _live),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    if (_checking) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
-    }
-    return _PermissionPrompt(
-      icon: Icons.location_on_outlined,
-      question: "Allow Fixly to access this device's location?",
-      onAllow: _allowed,
-      extra: Row(
-        children: [
-          Expanded(
-            child: ChoiceChip(
-              label: const Text('Precise'),
-              selected: _precise,
-              onSelected: (_) => setState(() => _precise = true),
-              selectedColor: FixlyColors.mint,
-              labelStyle: TextStyle(
-                fontWeight: FontWeight.w700,
-                color: _precise ? FixlyColors.green : FixlyColors.sub,
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: ChoiceChip(
-              label: const Text('Approximate'),
-              selected: !_precise,
-              onSelected: (_) => setState(() => _precise = false),
-              selectedColor: FixlyColors.mint,
-              labelStyle: TextStyle(
-                fontWeight: FontWeight.w700,
-                color: !_precise ? FixlyColors.green : FixlyColors.sub,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Dimmed home backdrop with a system-style permission dialog card.
-class _PermissionPrompt extends StatelessWidget {
-  const _PermissionPrompt({
-    required this.icon,
-    required this.question,
-    required this.onAllow,
-    this.extra,
-  });
-
-  final IconData icon;
-  final String question;
-  final VoidCallback onAllow;
-  final Widget? extra;
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: Stack(
-        children: [
-          // Dimmed citizen-home backdrop, as in the wireframes.
-          Positioned.fill(
-            child: Container(
-              color: FixlyColors.paper,
-              padding: const EdgeInsets.all(24),
-              child: const Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(height: 48),
-                  FixlyLogo(),
-                  SizedBox(height: 28),
-                  Text(
-                    'Make your city\nbetter',
-                    style: TextStyle(
-                      fontSize: 40,
-                      fontWeight: FontWeight.w800,
-                      color: FixlyColors.ink,
-                      height: 1.08,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          Positioned.fill(
-            child: Container(color: FixlyColors.dark.withValues(alpha: 0.45)),
-          ),
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.all(28),
-              child: Container(
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  color: FixlyColors.paper,
-                  borderRadius: BorderRadius.circular(28),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(icon, color: FixlyColors.green, size: 28),
-                    const SizedBox(height: 16),
-                    Text(
-                      question,
-                      style: const TextStyle(
-                        fontSize: 21,
-                        fontWeight: FontWeight.w800,
-                        color: FixlyColors.ink,
-                        height: 1.25,
-                      ),
-                    ),
-                    if (extra != null) ...[const SizedBox(height: 18), extra!],
-                    const SizedBox(height: 12),
-                    _PermissionOption(
-                      label: 'While using the app',
-                      onTap: onAllow,
-                    ),
-                    _PermissionOption(label: 'Only this time', onTap: onAllow),
-                    _PermissionOption(
-                      label: "Don't allow",
-                      emphasized: false,
-                      onTap: () {
-                        Navigator.of(context).pushReplacement(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const PermissionRecoveryScreen(),
-                          ),
-                        );
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PermissionOption extends StatelessWidget {
-  const _PermissionOption({
-    required this.label,
-    required this.onTap,
-    this.emphasized = true,
-  });
-
-  final String label;
-  final VoidCallback onTap;
-  final bool emphasized;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      child: TextButton(
-        onPressed: onTap,
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w800,
-            color: emphasized ? FixlyColors.green : FixlyColors.ink,
-          ),
+    return const Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(height: 16),
+            Text('Checking location access…'),
+          ],
         ),
       ),
     );

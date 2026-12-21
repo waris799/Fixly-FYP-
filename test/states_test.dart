@@ -21,25 +21,20 @@ void main() {
     view.physicalSize = const Size(412, 915);
     view.devicePixelRatio = 1.0;
   });
-  testWidgets('camera permission allows into location permission', (
+  testWidgets('permission gates show no custom in-app popup', (
     tester,
   ) async {
+    // Official system popup only: mock mode must not imitate it.
     await tester.pumpWidget(wrap(const CameraPermissionScreen()));
-    expect(find.textContaining('take pictures'), findsOneWidget);
-    await tester.tap(find.text('While using the app'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining("device's location"), findsOneWidget);
-    await tester.tap(find.text('Only this time'));
-    await tester.pumpAndSettle();
-    expect(find.text('Dashcam preview'), findsWidgets);
-  });
-
-  testWidgets('denying permission reaches recovery screen', (tester) async {
-    await tester.pumpWidget(wrap(const CameraPermissionScreen()));
-    await tester.tap(find.text("Don't allow"));
-    await tester.pumpAndSettle();
-    expect(find.text('Access needed'), findsOneWidget);
-    expect(find.text('Open Android settings'), findsOneWidget);
+    await tester.pump();
+    expect(find.text('While using the app'), findsNothing);
+    expect(find.text('Only this time'), findsNothing);
+    expect(find.textContaining('Allow Fixly'), findsNothing);
+    expect(find.text('Checking camera access…'), findsOneWidget);
+    await tester.pumpWidget(wrap(const LocationPermissionScreen()));
+    await tester.pump();
+    expect(find.textContaining('Allow Fixly'), findsNothing);
+    expect(find.text('Checking location access…'), findsOneWidget);
   });
 
   testWidgets('dashcam preview has no state chips or simulate action', (
