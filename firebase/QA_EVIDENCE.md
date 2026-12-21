@@ -2,7 +2,8 @@
 
 Candidate: union of `phase2-security-rules` `308d9a9` +
 `phase2-outbox` `69ad132` + `phase2-locality` `3cda820` on main
-`a2d9204` (union commit `028c634`). Recorded 2026-12-21.
+`a2d9204`, plus QA fixes (functional-failure fixes, 18 tracked
+screenshot goldens, portable golden-test fonts). Recorded 2026-12-21.
 Main and live Firebase rules untouched; nothing published.
 No GitHub Actions run/status exists for this branch — CI is
 **unverified**; all results below are local runs.
@@ -10,7 +11,7 @@ No GitHub Actions run/status exists for this branch — CI is
 ## Reproducible commands
 
 ```bash
-# Flutter (repo root)
+# Flutter (repo root, clean checkout of this branch)
 flutter pub get
 flutter analyze
 flutter test
@@ -26,28 +27,33 @@ cd web-admin && npm install && npm run build
 cd firebase/rules-tests && npm install && npm test
 ```
 
+Golden-test fonts are portable: `test/screenshots_test.dart` loads
+Roboto + MaterialIcons from the Flutter SDK's
+`bin/cache/artifacts/material_fonts` (located via `FLUTTER_ROOT` or
+by walking up from the test-runner executable). No machine-specific
+absolute font paths. Goldens were regenerated with SDK Roboto;
+regenerate with `flutter test --update-goldens
+test/screenshots_test.dart` after intentional UI changes.
+
 ## Results (exact summary lines)
 
-- `flutter analyze` (union): `No issues found`
-- `flutter test` (union, after fixes): `00:30 +99: All tests passed!`
-  → **99 passed / 0 failed** (was 79/20)
+- `flutter analyze` (union, after QA fixes): `No issues found!`
+- `flutter test` (union, after QA fixes):
+  `00:32 +99: All tests passed!` → **99 passed / 0 failed**
 - `flutter test` (baseline main `a2d9204`):
-  `00:36 +65 -20: Some tests failed.`
-  → **65 passed / 20 failed**
-- Union passes = baseline 65 + 11 outbox + 3 locality = 79.
+  `00:36 +65 -20: Some tests failed.` → **65 passed / 20 failed**
 - `web-admin npm run build`: passed (`tsc -b && vite build`).
 - Emulator: `RESULT: 134 passed, 0 failed, 134 total` (rules) and
   `RESULT: 15 passed, 0 failed, 15 total` (locality), 0
   expression-limit errors.
 
-## The 20 failures — identical on union and baseline
+## The 20 baseline failures — all fixed on this branch
 
-Verified by diffing the `[E]` failure-name lists extracted from
-both `flutter test` logs: **identical, no new failures, none
-fixed**. They are pre-existing on `a2d9204`, not introduced by
-this union — but they are real failures, not dismissed:
+The 20 failures on baseline `a2d9204` (identical list on the union
+before QA fixes, verified by diffing `[E]` failure-name lists) are
+**fixed here**, hence 99/0:
 
-Screenshot goldens (18, golden PNGs untracked in repo):
+Screenshot goldens (18, now tracked in `test/goldens/`):
 `01-splash`, `02-sign-in`, `03-citizen-home`, `04-dashcam-live`,
 `05-photo-ai-review`, `06-my-reports`, `07-report-details`,
 `08-employee-tasks`, `09-task-details`, `10-camera-permission`,
@@ -58,22 +64,16 @@ Screenshot goldens (18, golden PNGs untracked in repo):
 
 Functional (2):
 - `citizen verifies an awaiting-verification report`
-  (`test/reports_test.dart`)
+  (`test/reports_test.dart`) — fixed with `ensureVisible` before
+  tapping the off-screen Verify button.
 - `granted permissions continue dashcam setup`
-  (`test/merged_flow_test.dart`)
-
-Reproduce any single failure, e.g.:
-
-```bash
-flutter test test/reports_test.dart \
-  --plain-name 'citizen verifies an awaiting-verification report'
-```
+  (`test/merged_flow_test.dart`) — expectation updated to the
+  honest "Dashcam preview" state.
 
 ## Still open before merge/publish
 
-- ~~Fix 2 functional failures + goldens~~ Done: citizen-verify
-  ensureVisible, dashcam expectation updated to honest preview,
-  18 goldens generated (binary push may be unavailable; see commit).
-- CI (GitHub Actions) unverified for this branch.
+- CI (GitHub Actions) unverified for this branch — no runs exist.
 - Live-rules export/diff, aggregate compatibility check,
   owner approval, and rollback plan per `MIGRATION_PLAN.md`.
+- Merge to main and live-rules publish remain on hold pending
+  fresh review.

@@ -14,19 +14,42 @@ import 'package:fixly/features/camera/photo_report.dart';
 import 'package:fixly/features/reports/report_details_screen.dart';
 import 'package:fixly/features/states/state_screens.dart';
 
+/// Portable golden-test fonts: Roboto + MaterialIcons ship inside every
+/// Flutter SDK (`bin/cache/artifacts/material_fonts`), so locate them via
+/// `FLUTTER_ROOT` or by walking up from the test runner executable instead
+/// of hard-coding machine-specific absolute paths.
+Directory flutterMaterialFontsDir() {
+  const rel = 'bin/cache/artifacts/material_fonts';
+  final candidates = <String>[
+    if (Platform.environment['FLUTTER_ROOT'] case final root?) '$root/$rel',
+  ];
+  var dir = File(Platform.resolvedExecutable).parent;
+  for (var i = 0; i < 8; i++) {
+    candidates.add('${dir.path}/$rel');
+    candidates.add('${dir.path}/material_fonts');
+    dir = dir.parent;
+  }
+  for (final path in candidates) {
+    if (File('$path/Roboto-Regular.ttf').existsSync()) {
+      return Directory(path);
+    }
+  }
+  throw StateError(
+    'Flutter material_fonts not found; set FLUTTER_ROOT to your Flutter SDK. '
+    'Searched: ${candidates.join(', ')}',
+  );
+}
+
 Future<void> loadFont() async {
-  Future<ByteData> bytes(String path) async =>
-      ByteData.view(File(path).readAsBytesSync().buffer);
+  final fonts = flutterMaterialFontsDir().path;
+  Future<ByteData> bytes(String name) async =>
+      ByteData.view(File('$fonts/$name').readAsBytesSync().buffer);
   final roboto = FontLoader('Roboto')
-    ..addFont(bytes('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'))
-    ..addFont(bytes('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'));
+    ..addFont(bytes('Roboto-Regular.ttf'))
+    ..addFont(bytes('Roboto-Bold.ttf'));
   await roboto.load();
   final icons = FontLoader('MaterialIcons')
-    ..addFont(
-      bytes(
-        '/home/hatch/workspace/tools/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
-      ),
-    );
+    ..addFont(bytes('MaterialIcons-Regular.otf'));
   await icons.load();
 }
 
