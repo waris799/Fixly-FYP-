@@ -1,9 +1,12 @@
 # Phase 2 Firestore rules — migration plan
 
 Status: **candidate only. Do NOT publish without explicit approval.**
-Branch `phase2-security-rules`; rules in `firebase/firestore.rules`,
-emulator tests in `firebase/rules-tests/` (130 cases, all passing
-against the Firestore emulator — see that folder's README).
+Branch `codex/fixly-integration` (union of `phase2-security-rules`
+`308d9a9` + `phase2-outbox` `69ad132` + `phase2-locality`
+`3cda820` on main `a2d9204`); rules in `firebase/firestore.rules`,
+emulator tests in `firebase/rules-tests/` (**134 rules cases + 15
+locality cases, all passing** against the Firestore emulator — see
+that folder's README and `firebase/QA_EVIDENCE.md`).
 
 ## Why this cannot just be published
 
@@ -16,19 +19,21 @@ against the Firestore emulator — see that folder's README).
    Before publishing, re-export the currently deployed rules from
    the Firebase console and diff them against this candidate so
    nothing the live apps depend on is silently dropped.
-2. **`byUid` client change is required first (mobile + web).**
-   Phase-2 rules require every new history entry to carry
-   `byUid == request.auth.uid`. Current clients send only
-   `{status, at, by, note}`:
+2. **`byUid` client change — done in this union, ship clients
+   first.** Phase-2 rules require every new history entry to carry
+   `byUid == request.auth.uid`. This candidate's clients already
+   send it:
    - Mobile: `buildHistoryEntry` in `lib/services/report_service.dart`
-     (used for report creation and `updateStatus`).
-   - Web: `historyEntry` in `web-admin/src/reports.ts` (assign /
-     verify / reopen writes).
-   Until both send `byUid`, publishing these rules breaks **every**
-   report creation and status update. The client change is
-   backward-compatible (old rules ignore the extra key — verify
-   against the exported live rules, item 1), so ship clients first,
-   then rules.
+     (report creation and `updateStatus`, `byUid` required).
+   - Web: `historyEntry` in `web-admin/src/reports.ts` sets `byUid`
+     from the authenticated uid (assign / verify / reject /
+     escalate writes).
+   The change is backward-compatible (old rules ignore the extra
+   key — verify against the exported live rules, item 1), so the
+   union clients must be deployed and verified on the old live
+   rules **before** these rules are published; any older client
+   still in use would break on every report creation and status
+   update.
 3. **Employee access narrows.** Employees go from department-wide
    report read/update to assigned-only
    (`assignedEmployeeId == uid`). Confirm the mobile employee task
@@ -52,8 +57,10 @@ against the Firestore emulator — see that folder's README).
 
 - [ ] Export live rules from console; diff vs this candidate;
       confirm no live-only collection/field access is lost.
-- [ ] Ship `byUid` in mobile `buildHistoryEntry` and web
-      `historyEntry`; verify on the old live rules first.
+- [ ] Deploy union clients (`byUid` in mobile `buildHistoryEntry`
+      and web `historyEntry` — done in this candidate) and verify
+      them on the old live rules first; confirm no pre-`byUid`
+      client remains in use.
 - [ ] **Aggregate compatibility check:** run read-only aggregates
       over live `users` / `reports` / `routingRules` and confirm
       existing documents satisfy the new invariants, at minimum:
@@ -70,7 +77,10 @@ against the Firestore emulator — see that folder's README).
       entries without `byUid` are fine — only the appended entry is
       checked — but a legacy entry can never be edited afterwards).
 - [ ] Re-run `firebase/rules-tests/` against the exact file to be
-      published; record the result.
+      published; record the result. (Union run recorded in
+      `firebase/QA_EVIDENCE.md`: 134/134 rules + 15/15 locality.
+      No GitHub Actions run exists for this branch yet, so CI is
+      unverified — local/emulator evidence only.)
 - [ ] Accept absent-doc get existence-oracle residual: signed-in
       users may get a non-existent report (outbox reconcile), so a
       guessed ID distinguishes absent from existing-not-theirs.
