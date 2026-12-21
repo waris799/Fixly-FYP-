@@ -526,6 +526,7 @@ void main() {
     expect(find.text('Report manually'), findsOneWidget);
     await tester.tap(find.text('Sewage leak'));
     await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'Johar Town, Lahore');
     await tester.scrollUntilVisible(
       find.text('Send report'),
       200,
@@ -565,6 +566,7 @@ void main() {
     await tester.pumpWidget(
       wrap(PhotoAiReviewScreen(reportService: fake, profile: citizen)),
     );
+    await tester.enterText(find.byType(TextField).first, 'Johar Town, Lahore');
     await tester.scrollUntilVisible(
       find.text('Send report'),
       200,

@@ -128,7 +128,7 @@ class PhotoCaptureScreen extends StatelessWidget {
                         SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            'Model Town, Lahore · GPS ±12 m',
+                            'Your location will be attached when available',
                             style: TextStyle(color: Colors.white),
                           ),
                         ),
@@ -210,7 +210,7 @@ class PhotoAiReviewScreen extends StatefulWidget {
 
 class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
   late String _category = _initialCategory();
-  final _localityController = TextEditingController(text: 'Model Town, Lahore');
+  final _localityController = TextEditingController();
   final _descriptionController = TextEditingController();
   bool _busy = false;
   String? _error;
@@ -250,21 +250,21 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
   }
 
   Future<void> _send() async {
-    if (!_live) {
-      // Mock interface flow (screenshots/tests): no backend call.
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(
-          builder: (_) => PhotoSentScreen(category: _category),
-        ),
-      );
-      return;
-    }
     final locality = _localityController.text.trim();
     if (locality.isEmpty) {
       setState(
         () => _error =
             'Enter the locality so the department '
             'can find this issue.',
+      );
+      return;
+    }
+    if (!_live) {
+      // Mock interface flow (screenshots/tests): no backend call.
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => PhotoSentScreen(category: _category),
+        ),
       );
       return;
     }
@@ -419,8 +419,8 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
             TextField(
               controller: _localityController,
               decoration: const InputDecoration(
-                labelText: 'Locality',
-                hintText: 'e.g. Model Town, Lahore',
+                labelText: 'Locality *',
+                hintText: 'Area or neighbourhood',
                 prefixIcon: Icon(Icons.location_on_outlined),
               ),
             ),

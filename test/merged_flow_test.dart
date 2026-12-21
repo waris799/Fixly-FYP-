@@ -365,6 +365,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('GPS attached'), findsOneWidget);
     expect(find.text('AI suggestion: Garbage'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'Johar Town, Lahore');
     await tester.scrollUntilVisible(
       find.text('Send report'),
       200,
@@ -414,6 +415,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('GPS unavailable'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'Johar Town, Lahore');
     await tester.scrollUntilVisible(
       find.text('Send report'),
       200,
