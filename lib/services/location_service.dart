@@ -104,23 +104,13 @@ class GeolocatorLocationService implements LocationService {
             .timeout(geocodeTimeLimit);
         if (marks.isNotEmpty) {
           final m = marks.first;
-          // Fall back through wider placemark fields: some areas
-          // return no subLocality/locality, which left the locality
-          // box empty even with a good GPS fix.
-          final parts =
-              [
-                    m.subLocality,
-                    m.locality,
-                    if (m.subLocality == null && m.locality == null)
-                      m.thoroughfare,
-                    if (m.locality == null) m.subAdministrativeArea,
-                    if (m.locality == null) m.administrativeArea,
-                  ]
-                  .where((e) => e != null && e.trim().isNotEmpty)
-                  .map((e) => e!.trim())
-                  .toSet()
-                  .toList();
-          if (parts.isNotEmpty) reverseLocality = parts.join(', ');
+          reverseLocality = localityFromPlacemarkFields(
+            subLocality: m.subLocality,
+            locality: m.locality,
+            thoroughfare: m.thoroughfare,
+            subAdministrativeArea: m.subAdministrativeArea,
+            administrativeArea: m.administrativeArea,
+          );
         }
       } catch (_) {
         // Geocoder unavailable/offline: locality stays citizen text.
@@ -139,6 +129,39 @@ class GeolocatorLocationService implements LocationService {
       return null;
     }
   }
+}
+
+/// Reverse-geocoded locality from placemark fields, or null when
+/// every field is missing.
+///
+/// Android placemarks report missing fields as empty/whitespace
+/// strings, not only null, so blank fields must count as missing:
+/// otherwise an empty-string locality suppresses the
+/// thoroughfare/subAdministrativeArea/administrativeArea fallbacks
+/// and the locality box stays empty on a good GPS fix. Falls back
+/// through wider fields only when the narrower ones are blank,
+/// trims, and de-duplicates while preserving order.
+String? localityFromPlacemarkFields({
+  String? subLocality,
+  String? locality,
+  String? thoroughfare,
+  String? subAdministrativeArea,
+  String? administrativeArea,
+}) {
+  bool blank(String? value) => value == null || value.trim().isEmpty;
+  final parts =
+      [
+            subLocality,
+            locality,
+            if (blank(subLocality) && blank(locality)) thoroughfare,
+            if (blank(locality)) subAdministrativeArea,
+            if (blank(locality)) administrativeArea,
+          ]
+          .where((e) => !blank(e))
+          .map((e) => e!.trim())
+          .toSet()
+          .toList();
+  return parts.isEmpty ? null : parts.join(', ');
 }
 
 /// Locality used for routing + its trust state.
