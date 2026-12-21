@@ -108,7 +108,11 @@ export default function App() {
             <span className="breadcrumb-sep">›</span>
             <strong>{pageTitles[route.page] ?? route.page}</strong>
           </span>
-          <span className="topbar-date">25 Nov 2026</span>
+          <span className="topbar-date">
+            {new Date().toLocaleDateString(undefined, {
+              day: 'numeric', month: 'short', year: 'numeric',
+            })}
+          </span>
         </header>
         <main className="content">
           {isDept ? (

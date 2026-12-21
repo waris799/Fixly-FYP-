@@ -43,7 +43,9 @@ it already has — do not assume the access model below is enforced yet.
 > must use the auth account's email. **These rules must be republished in
 > the fixly-691c0 console** (Firestore → Rules → paste
 > `firebase/firestore.rules` → Publish) before they protect the live
-> project; the mobile/web clients in this repo already comply.
+> project. Do not assume the repo rules are the live rules: check the
+> deployed rules version in the console first, test changes against the
+> local emulators, and only then publish.
 
 ## Files
 
@@ -80,6 +82,17 @@ Roles decide access:
   whose `department` matches their own.
 - `citizen` → mobile app only; creates reports with `citizenId` = own UID
   and reads own reports. No dashboard access.
+
+### `routingRules/{ruleId}`
+
+Locality routing rules managed by the admin in the web panel:
+`locality`, `category`, `department`, `priority`
+(`High`/`Normal`/`Low`), `active`, `createdAt`. Any signed-in user may
+read them (the mobile app checks them before submitting); only admins
+may write them. Reports routed by a rule carry `routingRuleId` and
+`routingPriority`; reports with no matching rule fall back to the fixed
+category → department mapping. This collection and its rules only take
+effect once the repo rules are published (see the note above).
 
 ### `reports/{reportId}`
 

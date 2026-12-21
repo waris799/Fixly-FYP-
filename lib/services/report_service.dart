@@ -171,6 +171,7 @@ String formatCapturedLabel(DateTime at, {DateTime? now}) {
 Map<String, dynamic> buildHistoryEntry({
   required ReportStatus status,
   required String by,
+  required String byUid,
   String? note,
   required DateTime now,
 }) {
@@ -178,6 +179,9 @@ Map<String, dynamic> buildHistoryEntry({
     'status': status.firestoreValue,
     'at': Timestamp.fromDate(now),
     'by': by,
+    // Phase-2 rules pin history to the acting user: byUid must equal
+    // request.auth.uid, so entries cannot be forged for someone else.
+    'byUid': byUid,
     'note': note,
   };
 }
@@ -196,6 +200,11 @@ Map<String, dynamic> buildReportDocument({
   double? latitude,
   double? longitude,
   double? gpsAccuracyM,
+  DateTime? gpsCapturedAt,
+  bool gpsMocked = false,
+  bool localityVerified = false,
+  String localitySource = 'citizen-text',
+  List<String> gpsFlags = const [],
   String? photoHash,
   String? routedDepartment,
   String? routingRuleId,
@@ -222,6 +231,13 @@ Map<String, dynamic> buildReportDocument({
     'latitude': latitude,
     'longitude': longitude,
     'gpsAccuracyM': gpsAccuracyM,
+    'gpsCapturedAt': gpsCapturedAt == null
+        ? null
+        : Timestamp.fromDate(gpsCapturedAt),
+    'gpsMocked': gpsMocked,
+    'gpsFlags': gpsFlags,
+    'localityVerified': localityVerified,
+    'localitySource': localitySource,
     'description': description.trim(),
     'source': source,
     'status': ReportStatus.submitted.firestoreValue,
@@ -234,6 +250,7 @@ Map<String, dynamic> buildReportDocument({
       buildHistoryEntry(
         status: ReportStatus.submitted,
         by: citizenName.isEmpty ? citizenId : citizenName,
+        byUid: citizenId,
         note: 'Report submitted',
         now: now,
       ),
@@ -328,9 +345,14 @@ List<Report> sortReportsNewestFirst(List<Report> reports) {
 
 /// User-facing report failure. [message] is safe to show as-is.
 class ReportException implements Exception {
-  const ReportException(this.message);
+  const ReportException(this.message, {this.terminal = false});
 
   final String message;
+
+  /// True when retrying can never succeed (e.g. the stable report id
+  /// already exists with a different owner/payload). The offline
+  /// outbox stops automatic retries for terminal failures.
+  final bool terminal;
 
   @override
   String toString() => message;
@@ -350,6 +372,75 @@ String friendlyReportError(String code) {
   };
 }
 
+/// Citizen-owned payload fields compared when a stable report id is
+/// replayed. Routing-derived fields (department/routingRule*),
+/// lifecycle fields (status/assignment/severity) and timestamps are
+/// excluded: routing rules may change between attempts and the
+/// report may already have progressed after a lost acknowledgement.
+const List<String> reportPayloadFields = [
+  'citizenId',
+  'citizenName',
+  'category',
+  'locality',
+  'description',
+  'source',
+  'latitude',
+  'longitude',
+  'gpsAccuracyM',
+  'gpsCapturedAt',
+  'gpsMocked',
+  'localityVerified',
+  'localitySource',
+  'gpsFlags',
+  'photoHash',
+  'photoUrl',
+];
+
+/// True when [existing] is the same citizen report as [document]
+/// (same owner and payload), so a replayed create is a success
+/// without writing. Pure and unit tested.
+bool reportPayloadMatches(
+  Map<String, dynamic> existing,
+  Map<String, dynamic> document,
+) {
+  for (final field in reportPayloadFields) {
+    final a = existing[field];
+    final b = document[field];
+    if (a is List && b is List) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (a[i] != b[i]) return false;
+      }
+    } else if (a != b) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Idempotent create core, run inside a Firestore transaction by
+/// [FirebaseReportService]: create when absent; when present with
+/// the same owner+payload, succeed without writing (lost-ack
+/// replay); when present with a different owner/payload, fail
+/// terminally (id collision) and never overwrite.
+Future<void> runIdempotentCreate({
+  required Future<Map<String, dynamic>?> Function() readExisting,
+  required void Function() write,
+  required Map<String, dynamic> document,
+}) async {
+  final existing = await readExisting();
+  if (existing == null) {
+    write();
+    return;
+  }
+  if (reportPayloadMatches(existing, document)) return;
+  throw const ReportException(
+    'This report id already exists with different details. '
+    'Please submit the report again.',
+    terminal: true,
+  );
+}
+
 /// Report operations the screens depend on.
 ///
 /// Screens take an optional [ReportService] plus the signed-in
@@ -363,9 +454,10 @@ abstract class ReportService {
   /// returns the new document id. [source] is `photo`, `manual` or
   /// `dashcam`. Coordinates/photo hash are attached when available.
   ///
-  /// [reportId] sets the document id explicitly; the offline queue
-  /// uses its device-generated id so a retried flush overwrites the
-  /// same document instead of duplicating the report.
+  /// [reportId] sets the document id explicitly. Callers generate
+  /// one stable id before the first submit and carry it into the
+  /// offline queue on failure, so a lost acknowledgement replays
+  /// against the same document instead of duplicating the report.
   Future<String> createReport({
     required String citizenId,
     required String citizenName,
@@ -376,6 +468,11 @@ abstract class ReportService {
     double? latitude,
     double? longitude,
     double? gpsAccuracyM,
+    DateTime? gpsCapturedAt,
+    bool gpsMocked = false,
+    bool localityVerified = false,
+    String localitySource = 'citizen-text',
+    List<String> gpsFlags = const [],
     String? photoHash,
     String? reportId,
   });
@@ -393,6 +490,7 @@ abstract class ReportService {
     required String id,
     required ReportStatus status,
     required String by,
+    required String byUid,
     String? note,
   });
 }
@@ -453,6 +551,11 @@ class FirebaseReportService implements ReportService {
     double? latitude,
     double? longitude,
     double? gpsAccuracyM,
+    DateTime? gpsCapturedAt,
+    bool gpsMocked = false,
+    bool localityVerified = false,
+    String localitySource = 'citizen-text',
+    List<String> gpsFlags = const [],
     String? photoHash,
     String? reportId,
   }) async {
@@ -472,17 +575,38 @@ class FirebaseReportService implements ReportService {
         latitude: latitude,
         longitude: longitude,
         gpsAccuracyM: gpsAccuracyM,
+        gpsCapturedAt: gpsCapturedAt,
+        gpsMocked: gpsMocked,
+        localityVerified: localityVerified,
+        localitySource: localitySource,
+        gpsFlags: gpsFlags,
         photoHash: photoHash,
         routedDepartment: rule?.department,
         routingRuleId: rule?.id,
         routingPriority: rule?.priority,
       );
-      if (reportId != null) {
-        await _reports.doc(reportId).set(document);
-        return reportId;
+      if (reportId == null) {
+        final doc = await _reports.add(document);
+        return doc.id;
       }
-      final doc = await _reports.add(document);
-      return doc.id;
+      // Create-if-absent transaction: a plain set() retry would be
+      // an update, which the phase-2 rules reject, and could reset
+      // status/history. If the document already exists (the first
+      // write succeeded but its acknowledgement was lost), verify
+      // owner+payload and succeed without writing; a mismatch is a
+      // terminal id collision.
+      final ref = _reports.doc(reportId);
+      await _firestore.runTransaction((transaction) async {
+        await runIdempotentCreate(
+          readExisting: () async {
+            final snapshot = await transaction.get(ref);
+            return snapshot.exists ? snapshot.data() : null;
+          },
+          write: () => transaction.set(ref, document),
+          document: document,
+        );
+      });
+      return reportId;
     } on FirebaseException catch (e) {
       throw ReportException(friendlyReportError(e.code));
     }
@@ -517,6 +641,7 @@ class FirebaseReportService implements ReportService {
     required String id,
     required ReportStatus status,
     required String by,
+    required String byUid,
     String? note,
   }) async {
     final value = status.firestoreValue;
@@ -530,7 +655,7 @@ class FirebaseReportService implements ReportService {
         // Rules require updatedAt == request.time on updates.
         'updatedAt': FieldValue.serverTimestamp(),
         'history': FieldValue.arrayUnion([
-          buildHistoryEntry(status: status, by: by, note: note, now: now),
+          buildHistoryEntry(status: status, by: by, byUid: byUid, note: note, now: now),
         ]),
       });
     } on FirebaseException catch (e) {

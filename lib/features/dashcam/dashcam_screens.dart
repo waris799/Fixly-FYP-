@@ -3,13 +3,11 @@ import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../../widgets/fixly_widgets.dart';
 import '../camera/camera_page.dart';
-import '../states/state_screens.dart';
 
-/// Dashcam ready state: safety note, GPS/sync status, start button.
-///
-/// [liveCamera] is set in the real app: the live session then shows
-/// the real camera preview (detection overlay still mock). Mock /
-/// screenshot mode keeps the road placeholder.
+/// Dashcam preview: automatic detection is not yet available, so
+/// this screen only shows the camera preview (when [liveCamera])
+/// and says so plainly. No GPS, sync, detection or session state
+/// is claimed, and starting a session is disabled.
 class DashcamReadyScreen extends StatelessWidget {
   const DashcamReadyScreen({super.key, this.liveCamera = false});
 
@@ -18,16 +16,17 @@ class DashcamReadyScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Dashcam')),
+      appBar: AppBar(title: const Text('Dashcam preview')),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(24),
           children: [
             const SectionHeader(
-              title: 'Ready to drive',
+              title: 'Dashcam preview',
               subtitle:
-                  'Mount your phone, start the session while parked, '
-                  'then drive hands-free.',
+                  'Automatic dashcam detection is not yet available. '
+                  'This preview does not detect, record or report '
+                  'anything.',
             ),
             const SizedBox(height: 24),
             if (liveCamera)
@@ -35,70 +34,18 @@ class DashcamReadyScreen extends StatelessWidget {
             else
               const RoadPlaceholder(height: 220),
             const SizedBox(height: 20),
-            const DetailRow(
-              icon: Icons.location_on_outlined,
-              title: 'GPS active',
-              subtitle: 'Model Town, Lahore · accuracy ±12 m',
-            ),
-            const SizedBox(height: 12),
-            const DetailRow(
-              icon: Icons.cloud_done_outlined,
-              title: 'Sync connected',
-              subtitle:
-                  'Reports upload automatically. Offline reports '
-                  'queue on this device.',
-            ),
-            const SizedBox(height: 12),
             const InfoBanner(
-              title: 'Hands-free while driving',
+              title: 'Not yet available',
               body:
-                  'Fixly detects potholes automatically. Do not use '
-                  'controls while the vehicle is moving.',
+                  'Use a photo report to send an issue to a '
+                  'department in the meantime.',
               icon: Icons.directions_car_outlined,
             ),
             const SizedBox(height: 28),
-            PrimaryButton(
-              label: 'Start session',
+            const PrimaryButton(
+              label: 'Start session (not yet available)',
               icon: Icons.play_arrow,
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => DashcamLiveScreen(liveCamera: liveCamera),
-                  ),
-                );
-              },
-            ),
-            const SizedBox(height: 28),
-            const Text(
-              'Preview other states',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w800,
-                color: FixlyColors.ink,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                const _StateChip(
-                  label: 'Waiting for GPS',
-                  screen: DashcamWaitingGpsScreen(),
-                ),
-                _StateChip(
-                  label: 'Offline ready',
-                  screen: DashcamOfflineReadyScreen(liveCamera: liveCamera),
-                ),
-                _StateChip(
-                  label: 'Live offline',
-                  screen: DashcamLiveOfflineScreen(liveCamera: liveCamera),
-                ),
-                const _StateChip(
-                  label: 'Camera error',
-                  screen: DashcamErrorScreen(),
-                ),
-              ],
+              onPressed: null,
             ),
           ],
         ),
@@ -107,11 +54,9 @@ class DashcamReadyScreen extends StatelessWidget {
   }
 }
 
-/// Live dashcam: detection overlay, counters, GPS/sync indicators.
-///
-/// Detection is still mock (fixed overlay/counters) until the
-/// on-device model is wired; with [liveCamera] the preview behind
-/// the overlay is the real camera feed.
+/// Dashcam session preview. Detection is not wired yet, so there
+/// is no live indicator, timer, detection box, counter or GPS/sync
+/// claim — only the camera preview and an honest notice.
 class DashcamLiveScreen extends StatelessWidget {
   const DashcamLiveScreen({
     super.key,
@@ -119,7 +64,7 @@ class DashcamLiveScreen extends StatelessWidget {
     this.liveCamera = false,
   });
 
-  /// Offline variant: detections queue on device, sync is paused.
+  /// Kept for the offline preview state; nothing is queued either way.
   final bool offline;
 
   /// Real camera preview instead of the road placeholder.
@@ -133,38 +78,17 @@ class DashcamLiveScreen extends StatelessWidget {
         child: ListView(
           padding: const EdgeInsets.all(24),
           children: [
-            Row(
-              children: [
-                const Text(
-                  'Dashcam',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.white,
-                  ),
-                ),
-                const Spacer(),
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: const BoxDecoration(
-                    color: Color(0xFFFF9E7D),
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                const Text(
-                  'LIVE',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    color: Colors.white,
-                  ),
-                ),
-              ],
+            const Text(
+              'Dashcam preview',
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                color: Colors.white,
+              ),
             ),
             const SizedBox(height: 28),
             const Text(
-              'Detecting potholes',
+              'Detection not yet available',
               style: TextStyle(
                 fontSize: 34,
                 fontWeight: FontWeight.w800,
@@ -172,127 +96,19 @@ class DashcamLiveScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 8),
-            const Text(
-              'Hands-free session active',
-              style: TextStyle(fontSize: 16, color: Color(0xFFD1E2D6)),
+            Text(
+              offline
+                  ? 'Offline preview — nothing is being recorded, '
+                        'detected or queued.'
+                  : 'Preview only — nothing is being recorded or '
+                        'detected.',
+              style: const TextStyle(fontSize: 16, color: Color(0xFFD1E2D6)),
             ),
             const SizedBox(height: 24),
-            Stack(
-              children: [
-                if (liveCamera)
-                  const LiveCameraPreview(height: 340)
-                else
-                  const RoadPlaceholder(height: 340, borderRadius: 24),
-                Positioned(
-                  top: 14,
-                  left: 14,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: FixlyColors.dark,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: const Text(
-                      '05:42',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ),
-                // Mock detection bounding box over the pothole.
-                Positioned(
-                  left: 110,
-                  right: 110,
-                  bottom: 62,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: FixlyColors.lime,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Text(
-                          'Pothole',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w800,
-                            color: FixlyColors.dark,
-                          ),
-                        ),
-                      ),
-                      Container(
-                        height: 54,
-                        decoration: BoxDecoration(
-                          border: Border.all(color: FixlyColors.lime, width: 3),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 18),
-            Row(
-              children: [
-                const Expanded(
-                  child: _CounterCard(value: '2', label: 'Detections'),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: _CounterCard(
-                    value: offline ? '2' : '0',
-                    label: 'In queue',
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                const Icon(
-                  Icons.location_on_outlined,
-                  color: Color(0xFFA9E2BD),
-                ),
-                const SizedBox(width: 8),
-                const Text(
-                  'GPS active',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFFA9E2BD),
-                  ),
-                ),
-                const SizedBox(width: 28),
-                Icon(
-                  offline ? Icons.cloud_off_outlined : Icons.cloud_outlined,
-                  color: offline
-                      ? const Color(0xFFF2C894)
-                      : const Color(0xFFA9E2BD),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    offline ? 'Offline · saving on device' : 'Sync connected',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color: offline
-                          ? const Color(0xFFF2C894)
-                          : const Color(0xFFA9E2BD),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            if (liveCamera)
+              const LiveCameraPreview(height: 340)
+            else
+              const RoadPlaceholder(height: 340, borderRadius: 24),
             const SizedBox(height: 36),
             PrimaryButton(
               label: 'End session',
@@ -318,40 +134,7 @@ class DashcamLiveScreen extends StatelessWidget {
   }
 }
 
-class _CounterCard extends StatelessWidget {
-  const _CounterCard({required this.value, required this.label});
-
-  final String value;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: FixlyColors.cardDark,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 34,
-              fontWeight: FontWeight.w800,
-              color: FixlyColors.lime,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(label, style: const TextStyle(color: Colors.white)),
-        ],
-      ),
-    );
-  }
-}
-
-/// Session summary after ending a dashcam drive.
+/// Summary after leaving the dashcam preview: nothing was recorded.
 class DashcamSummaryScreen extends StatelessWidget {
   const DashcamSummaryScreen({super.key});
 
@@ -364,26 +147,10 @@ class DashcamSummaryScreen extends StatelessWidget {
           padding: const EdgeInsets.all(24),
           children: [
             const SectionHeader(
-              title: 'Drive complete',
-              subtitle: 'Your detections were saved with GPS evidence.',
-            ),
-            const SizedBox(height: 24),
-            const DetailRow(
-              icon: Icons.timer_outlined,
-              title: 'Session time',
-              subtitle: '5 minutes 42 seconds',
-            ),
-            const SizedBox(height: 12),
-            const DetailRow(
-              icon: Icons.search,
-              title: 'Potholes detected',
-              subtitle: '2 detections · 1 merged with an existing report',
-            ),
-            const SizedBox(height: 12),
-            const DetailRow(
-              icon: Icons.cloud_done_outlined,
-              title: 'Sync status',
-              subtitle: '1 report queued · uploads when you reconnect',
+              title: 'Preview ended',
+              subtitle:
+                  'Dashcam detection is not yet available, so no '
+                  'detections were recorded and nothing was sent.',
             ),
             const SizedBox(height: 28),
             PrimaryButton(
@@ -393,32 +160,6 @@ class DashcamSummaryScreen extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-/// Tappable chip on the ready screen that previews another dashcam state.
-class _StateChip extends StatelessWidget {
-  const _StateChip({required this.label, required this.screen});
-
-  final String label;
-  final Widget screen;
-
-  @override
-  Widget build(BuildContext context) {
-    return ActionChip(
-      label: Text(label),
-      backgroundColor: Colors.white,
-      side: const BorderSide(color: FixlyColors.line),
-      labelStyle: const TextStyle(
-        fontWeight: FontWeight.w700,
-        color: FixlyColors.green,
-      ),
-      onPressed: () {
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute<void>(builder: (_) => screen));
-      },
     );
   }
 }

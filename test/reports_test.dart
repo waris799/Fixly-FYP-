@@ -70,6 +70,11 @@ class FakeReportService implements ReportService {
     double? latitude,
     double? longitude,
     double? gpsAccuracyM,
+    DateTime? gpsCapturedAt,
+    bool gpsMocked = false,
+    bool localityVerified = false,
+    String localitySource = 'citizen-text',
+    List<String> gpsFlags = const [],
     String? photoHash,
     String? reportId,
   }) async {
@@ -119,6 +124,7 @@ class FakeReportService implements ReportService {
     required String id,
     required ReportStatus status,
     required String by,
+    required String byUid,
     String? note,
   }) async {
     final index = _reports.indexWhere((r) => r.id == id);
@@ -507,7 +513,13 @@ void main() {
     expect(fake.reports.single.department, 'Sanitation');
     expect(fake.reports.single.status, ReportStatus.submitted);
     expect(find.text('Report sent'), findsOneWidget);
-    expect(find.textContaining('#TESTRE'), findsOneWidget);
+    // Stable id generated before first submit and used as doc id.
+    expect(fake.lastReportId, isNotNull);
+    expect(fake.reports.single.id, fake.lastReportId);
+    expect(
+      find.textContaining('#${shortReportId(fake.lastReportId!)}'),
+      findsOneWidget,
+    );
     expect(find.textContaining('Sanitation'), findsOneWidget);
   });
 
@@ -526,6 +538,7 @@ void main() {
     expect(find.text('Report manually'), findsOneWidget);
     await tester.tap(find.text('Sewage leak'));
     await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'Johar Town, Lahore');
     await tester.scrollUntilVisible(
       find.text('Send report'),
       200,
@@ -543,6 +556,8 @@ void main() {
     await tester.pumpWidget(
       wrap(PhotoAiReviewScreen(reportService: fake, profile: citizen)),
     );
+    await tester.tap(find.text('Garbage'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, '   ');
     await tester.scrollUntilVisible(
       find.text('Send report'),
@@ -565,6 +580,9 @@ void main() {
     await tester.pumpWidget(
       wrap(PhotoAiReviewScreen(reportService: fake, profile: citizen)),
     );
+    await tester.tap(find.text('Garbage'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'Johar Town, Lahore');
     await tester.scrollUntilVisible(
       find.text('Send report'),
       200,

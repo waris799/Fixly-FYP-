@@ -27,9 +27,8 @@ export function Panel({ title, subtitle, children, className = '' }: {
   );
 }
 
-export function Toolbar({ placeholder, filterLabel, searchValue, onSearchChange }: {
+export function Toolbar({ placeholder, searchValue, onSearchChange }: {
   placeholder: string;
-  filterLabel?: string;
   searchValue?: string;
   onSearchChange?: (value: string) => void;
 }) {
@@ -40,7 +39,6 @@ export function Toolbar({ placeholder, filterLabel, searchValue, onSearchChange 
         <input type="search" placeholder={placeholder} aria-label={placeholder}
           value={searchValue} onChange={(e) => onSearchChange?.(e.target.value)} />
       </label>
-      {filterLabel && <button type="button" className="filter-btn">⌄ {filterLabel}</button>}
     </div>
   );
 }

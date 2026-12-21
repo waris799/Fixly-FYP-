@@ -88,6 +88,11 @@ class FakeReportService implements ReportService {
     double? latitude,
     double? longitude,
     double? gpsAccuracyM,
+    DateTime? gpsCapturedAt,
+    bool gpsMocked = false,
+    bool localityVerified = false,
+    String localitySource = 'citizen-text',
+    List<String> gpsFlags = const [],
     String? photoHash,
     String? reportId,
   }) async {
@@ -117,6 +122,7 @@ class FakeReportService implements ReportService {
     required String id,
     required ReportStatus status,
     required String by,
+    required String byUid,
     String? note,
   }) async {}
 }
@@ -365,6 +371,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('GPS attached'), findsOneWidget);
     expect(find.text('AI suggestion: Garbage'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'Johar Town, Lahore');
     await tester.scrollUntilVisible(
       find.text('Send report'),
       200,
@@ -414,6 +421,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('GPS unavailable'), findsOneWidget);
+    await tester.tap(find.text('Pothole'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'Johar Town, Lahore');
     await tester.scrollUntilVisible(
       find.text('Send report'),
       200,

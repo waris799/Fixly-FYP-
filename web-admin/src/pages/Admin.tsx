@@ -1,9 +1,6 @@
 import { useEffect, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import type { Navigate } from '../data';
-import {
-  auditLog, merges, observations,
-} from '../data';
 import { auth, db } from '../firebase';
 import {
   DEPARTMENTS, ROLE_LABELS, createStaffAccount, friendlyStaffError,
@@ -25,7 +22,7 @@ import DataTable from '../components/DataTable';
 import Icon from '../components/Icon';
 import MetricCard from '../components/MetricCard';
 import StatusPill from '../components/StatusPill';
-import { EvidencePhoto, Facts, GhostButton, PageHeader, Panel, PrimaryButton, Toolbar } from '../components/ui';
+import { Facts, GhostButton, PageHeader, Panel, PrimaryButton, Toolbar } from '../components/ui';
 
 const go = (navigate: Navigate, page: string, id?: string) =>
   navigate({ workspace: 'admin', page, id });
@@ -261,8 +258,7 @@ export function Departments() {
 
   return (
     <>
-      <PageHeader title="Departments" subtitle="Municipal departments receiving routed Fixly reports."
-        action={<PrimaryButton>Add department</PrimaryButton>} />
+      <PageHeader title="Departments" subtitle="Municipal departments receiving routed Fixly reports." />
       <Panel title="All departments">
         <Toolbar placeholder="Search departments"
           searchValue={search} onSearchChange={setSearch} />
@@ -831,117 +827,69 @@ export function LocalityRouting() {
 }
 
 export function AiReviewQueue({ navigate }: { navigate: Navigate }) {
+  void navigate;
   return (
     <>
       <PageHeader title="AI review"
-        subtitle="Above 45%: automatic department assignment. At 45% or below: two approvals required." />
-      <div className="metric-grid three">
-        <MetricCard label="First review" value={11} note="First decision pending" icon="report" strong />
-        <MetricCard label="Second review" value={7} note="First decision recorded" icon="shield" />
-        <MetricCard label="Auto-assigned today" value={42} note="AI confidence above 45%" icon="bolt" />
-      </div>
+        subtitle="Low-confidence detections will be reviewed here once that workflow is connected." />
       <Panel title="Observations">
-        <Toolbar placeholder="Search observations" filterLabel="All review stages" />
-        <DataTable
-          columns={[
-            { header: 'Observation', render: (o) => <strong>{o.id}</strong> },
-            { header: 'AI suggestion', render: (o) => o.suggestion },
-            { header: 'Confidence', render: (o) => `${o.confidence}%` },
-            { header: 'Reviews', render: (o) => o.reviews },
-            { header: 'Routing status', render: (o) => <StatusPill status={o.status} /> },
-          ]}
-          rows={observations}
-          onRowClick={(o) => go(navigate, o.stage === 'second' ? 'review-second' : 'review-first', o.id)}
-          footer={`${observations.length} observations shown`} />
+        <p className="empty-state">
+          No observations to review. AI review is not connected yet, so
+          nothing is waiting here.
+        </p>
       </Panel>
     </>
   );
 }
 
-export function AiReviewDetail({ navigate, id, stage }: {
+export function AiReviewDetail({ navigate, stage }: {
   navigate: Navigate; id?: string; stage: 'first' | 'second';
 }) {
-  const obs = observations.find((o) => o.id === id)
-    ?? observations.find((o) => o.stage === stage) ?? observations[0];
   const isFirst = stage === 'first';
   return (
     <>
       <PageHeader title={isFirst ? 'First AI review' : 'Second AI review'}
-        subtitle={`${obs.id} · AI suggests ${obs.suggestion} in ${obs.locality} at ${obs.confidence}% confidence.`} />
-      <div className="split-1-1">
-        <Panel title="Observation evidence">
-          <EvidencePhoto label={`${obs.captured} · ${obs.locality}`} />
-        </Panel>
-        <Panel title="Review decision">
-          <Facts rows={[
-            ['AI suggestion', obs.suggestion],
-            ['Confidence', `${obs.confidence}% (threshold 45%)`],
-            ['Reviews so far', obs.reviews],
-            ['Captured', obs.captured],
-            ['If approved', isFirst ? 'Moves to second review' : 'Assigned to Roads Department, severity score issued'],
-          ]} />
-          <div className="button-row">
-            <PrimaryButton onClick={() => go(navigate, 'ai-review')}>
-              {isFirst ? 'Approve — send to second review' : 'Approve and assign'}
-            </PrimaryButton>
-            <GhostButton onClick={() => go(navigate, 'ai-review')}>Reject observation</GhostButton>
-          </div>
-          <p className="muted">Two independent approvals are required at or below 45% confidence.</p>
-        </Panel>
-      </div>
+        subtitle="AI review is not connected yet." />
+      <Panel title="Review decision">
+        <p className="empty-state">
+          There is no observation to review. Detections needing a human
+          decision will appear in the AI review queue once it is live.
+        </p>
+        <div className="button-row">
+          <GhostButton onClick={() => go(navigate, 'ai-review')}>Back to AI review</GhostButton>
+        </div>
+      </Panel>
     </>
   );
 }
 
 export function MergeHistory({ navigate }: { navigate: Navigate }) {
+  void navigate;
   return (
     <>
       <PageHeader title="Merge history"
-        subtitle="Duplicate reports of the same issue merged into one incident (within 100 m)." />
-      <Panel title="Automatic merges">
-        <Toolbar placeholder="Search merged issues" filterLabel="All merges" />
-        <DataTable
-          columns={[
-            { header: 'Merge', render: (m) => <strong>{m.id}</strong> },
-            { header: 'Issue', render: (m) => m.issue },
-            { header: 'Locality', render: (m) => m.locality },
-            { header: 'Reports merged', render: (m) => m.reportsMerged },
-            { header: 'Severity', render: (m) => `${m.severityBefore} → ${m.severityAfter}/100` },
-            { header: 'When', render: (m) => m.when },
-            { header: 'Status', render: (m) => <StatusPill status={m.status} /> },
-          ]}
-          rows={merges}
-          onRowClick={(m) => go(navigate, 'merge-details', m.id)}
-          footer={`${merges.length} recent merges`} />
+        subtitle="Duplicate reports merged into one incident will be listed here." />
+      <Panel title="Merges">
+        <p className="empty-state">
+          No merges yet. Duplicate detection is not connected yet, so no
+          reports have been merged.
+        </p>
       </Panel>
     </>
   );
 }
 
-export function MergeDetails({ navigate, id }: { navigate: Navigate; id?: string }) {
-  const merge = merges.find((m) => m.id === id) ?? merges[0];
+export function MergeDetails({ navigate }: { navigate: Navigate; id?: string }) {
   return (
     <>
       <PageHeader title="Merged issue"
-        subtitle={`${merge.issue} in ${merge.locality} — severity increased after merging.`} />
-      <div className="split-1-1">
-        <Panel title="Evidence">
-          <EvidencePhoto label={`Merged evidence · ${merge.when}`} />
-        </Panel>
-        <Panel title="Merge facts">
-          <Facts rows={[
-            ['Merge ID', merge.id],
-            ['Reports merged', merge.reportsMerged],
-            ['Severity before', `${merge.severityBefore}/100`],
-            ['Severity after', `${merge.severityAfter}/100`],
-            ['Distance rule', 'Same category within 100 m'],
-            ['Status', <StatusPill status={merge.status} />],
-          ]} />
-          <div className="button-row">
-            <GhostButton onClick={() => go(navigate, 'merges')}>Back to merge history</GhostButton>
-          </div>
-        </Panel>
-      </div>
+        subtitle="Duplicate detection is not connected yet." />
+      <Panel title="Merge facts">
+        <p className="empty-state">There is no merged issue to show.</p>
+        <div className="button-row">
+          <GhostButton onClick={() => go(navigate, 'merges')}>Back to merge history</GhostButton>
+        </div>
+      </Panel>
     </>
   );
 }
@@ -1248,18 +1196,13 @@ export function Analytics() {
 export function AuditLog() {
   return (
     <>
-      <PageHeader title="Audit log" subtitle="Every automated and manual action, in order." />
+      <PageHeader title="Audit log"
+        subtitle="Automated and manual actions will be recorded here." />
       <Panel title="Recent activity">
-        <Toolbar placeholder="Search audit log" filterLabel="All actors" />
-        <DataTable
-          columns={[
-            { header: 'When', render: (a) => a.when },
-            { header: 'Actor', render: (a) => <strong>{a.actor}</strong> },
-            { header: 'Action', render: (a) => a.action },
-            { header: 'Target', render: (a) => a.target },
-          ]}
-          rows={auditLog}
-          footer={`${auditLog.length} entries shown`} />
+        <p className="empty-state">
+          No audit entries yet. Audit logging is not connected yet, so
+          there is no activity to show.
+        </p>
       </Panel>
     </>
   );

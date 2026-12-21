@@ -45,5 +45,11 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Fixly uses the camera so you can photograph civic issues to report.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Fixly uses your location while the app is in use to attach where a reported issue is.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Fixly lets you choose a photo of a civic issue from your library to report it.</string>
 </dict>
 </plist>

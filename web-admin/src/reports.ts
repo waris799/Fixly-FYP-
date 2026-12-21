@@ -3,7 +3,7 @@ import {
   Timestamp, arrayUnion, collection, doc, onSnapshot, query,
   serverTimestamp, updateDoc, where,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { auth, db } from './firebase';
 
 // Live Fixly reports flow (Firestore `reports/{id}`, Spark plan only).
 //
@@ -11,7 +11,7 @@ import { db } from './firebase';
 //   reports/{id} { citizenId, citizenName, category, department, locality,
 //     description, source, status, severity, assignedEmployeeId,
 //     assignedEmployeeName, createdAt, updatedAt,
-//     history: [{ status, at, by, note }], photoUrl }
+//     history: [{ status, at, by, byUid, note }], photoUrl }
 //
 // Rules (../../firebase/firestore.rules): staff read/update reports in their
 // own department, admins read/update all, staff may list users in their
@@ -54,6 +54,7 @@ export interface ReportHistoryEntry {
   status: string;
   at: Date | null;
   by: string;
+  byUid: string;
   note: string;
 }
 
@@ -135,6 +136,7 @@ function parseHistory(value: unknown): ReportHistoryEntry[] {
       status: asString(entry.status),
       at: toDate(entry.at),
       by: asString(entry.by),
+      byUid: asString(entry.byUid),
       note: asString(entry.note),
     }));
 }
@@ -427,13 +429,20 @@ export function useDepartmentEmployees(
 }
 
 // ---------------------------------------------------------------------------
-// Writes. Each appends a history entry { status, at, by, note } and bumps
+// Writes. Each appends a history entry { status, at, by, byUid, note } and bumps
 // updatedAt. `at` uses Timestamp.now() because serverTimestamp() cannot be
 // used inside an arrayUnion element; updatedAt uses serverTimestamp().
 // ---------------------------------------------------------------------------
 
 function historyEntry(status: ReportStatus, by: string, note: string) {
-  return { status, at: Timestamp.now(), by, note };
+  // Phase-2 rules pin history to the acting user: byUid must equal
+  // request.auth.uid, so it always comes from the authenticated
+  // session, never from a caller-supplied name/id.
+  const byUid = auth.currentUser?.uid;
+  if (!byUid) {
+    throw new Error('You are signed out. Sign in again to update this report.');
+  }
+  return { status, at: Timestamp.now(), by, byUid, note };
 }
 
 /** Assign (or reassign) a report to a field employee. */

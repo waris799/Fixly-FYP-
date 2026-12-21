@@ -173,12 +173,12 @@ class CitizenHomeScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        'Automatically detect and save potholes with GPS.',
+                        'Preview only — automatic detection is not yet available.',
                         style: TextStyle(color: Color(0xFFD1E2D6)),
                       ),
                       const SizedBox(height: 20),
                       PrimaryButton(
-                        label: 'Start dashcam',
+                        label: 'Preview dashcam',
                         icon: Icons.add_road,
                         onPressed: () {
                           // Dashcam detection is still mock and does
@@ -598,18 +598,6 @@ class _CitizenAccountScreenState extends State<CitizenAccountScreen> {
             icon: Icons.mail_outline,
             title: 'Email',
             subtitle: profile?.email ?? 'mahad@example.com',
-          ),
-          const SizedBox(height: 12),
-          const DetailRow(
-            icon: Icons.location_on_outlined,
-            title: 'Home locality',
-            subtitle: 'Model Town, Lahore',
-          ),
-          const SizedBox(height: 12),
-          const DetailRow(
-            icon: Icons.notifications_outlined,
-            title: 'Notifications',
-            subtitle: 'Repair updates and verification requests',
           ),
           const SizedBox(height: 28),
           if (_error != null) ...[
