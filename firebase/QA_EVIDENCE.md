@@ -29,8 +29,8 @@ cd firebase/rules-tests && npm install && npm test
 ## Results (exact summary lines)
 
 - `flutter analyze` (union): `No issues found`
-- `flutter test` (union): `00:32 +79 -20: Some tests failed.`
-  → **79 passed / 20 failed**
+- `flutter test` (union, after fixes): `00:30 +99: All tests passed!`
+  → **99 passed / 0 failed** (was 79/20)
 - `flutter test` (baseline main `a2d9204`):
   `00:36 +65 -20: Some tests failed.`
   → **65 passed / 20 failed**
@@ -71,8 +71,9 @@ flutter test test/reports_test.dart \
 
 ## Still open before merge/publish
 
-- Fix or formally accept the 2 functional failures and the
-  untracked goldens; a green full suite does not exist yet.
+- ~~Fix 2 functional failures + goldens~~ Done: citizen-verify
+  ensureVisible, dashcam expectation updated to honest preview,
+  18 goldens generated (binary push may be unavailable; see commit).
 - CI (GitHub Actions) unverified for this branch.
 - Live-rules export/diff, aggregate compatibility check,
   owner approval, and rollback plan per `MIGRATION_PLAN.md`.

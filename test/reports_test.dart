@@ -688,6 +688,8 @@ void main() {
       200,
       scrollable: find.byType(Scrollable).last,
     );
+    await tester.ensureVisible(find.text('Verify repair'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Verify repair'));
     await tester.pumpAndSettle();
     expect(fake.reports.single.status, ReportStatus.verified);

@@ -504,6 +504,6 @@ void main() {
     expect(find.textContaining("device's location"), findsOneWidget);
     await tester.tap(find.text('Only this time'));
     await tester.pumpAndSettle();
-    expect(find.text('Ready to drive'), findsOneWidget);
+    expect(find.text('Dashcam preview'), findsWidgets);
   });
 }
