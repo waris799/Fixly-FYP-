@@ -258,8 +258,7 @@ export function Departments() {
 
   return (
     <>
-      <PageHeader title="Departments" subtitle="Municipal departments receiving routed Fixly reports."
-        action={<PrimaryButton>Add department</PrimaryButton>} />
+      <PageHeader title="Departments" subtitle="Municipal departments receiving routed Fixly reports." />
       <Panel title="All departments">
         <Toolbar placeholder="Search departments"
           searchValue={search} onSearchChange={setSearch} />
