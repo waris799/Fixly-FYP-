@@ -57,7 +57,7 @@ export function Facts({ rows }: { rows: [string, ReactNode][] }) {
 export function EvidencePhoto({ label, repaired = false }: { label: string; repaired?: boolean }) {
   return (
     <figure className={repaired ? 'evidence repaired' : 'evidence'}>
-      <svg viewBox="0 0 400 240" role="img" aria-label={label}>
+      <svg viewBox="0 0 400 240" role="img" aria-label={`Illustration only; not an evidence photo. ${label}`}>
         <rect width="400" height="240" fill="#5b605c" />
         <polygon points="40,240 165,60 235,60 360,240" fill="#6d726d" />
         <line x1="200" y1="240" x2="200" y2="70" stroke="#e8e2c8" strokeWidth="5" strokeDasharray="16 12" />
@@ -70,7 +70,7 @@ export function EvidencePhoto({ label, repaired = false }: { label: string; repa
           </g>
         )}
       </svg>
-      <figcaption>{label}</figcaption>
+      <figcaption><strong>Illustration only — not an evidence photo.</strong> {label}</figcaption>
     </figure>
   );
 }

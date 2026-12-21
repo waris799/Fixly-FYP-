@@ -131,39 +131,34 @@ export function AdminOverview({ navigate }: { navigate: Navigate }) {
       open: mine.filter((r) => r.status !== 'verified').length,
       inProgress: mine.filter((r) => r.status === 'in_progress').length,
       verifiedWeek: mine.filter(verifiedThisWeek).length,
-      status: 'Active',
     };
   });
   // Live overview metrics, computed from every report (admins may read
   // them all). Definitions:
-  // - Open complaints: not yet citizen-verified.
-  // - AI reviews pending: status 'submitted' — received but not yet
-  //   assigned/reviewed. There is no aiReview field in the model yet;
-  //   when the AI review chunk lands, count from that field instead.
-  // - Automatic merges: duplicates absorbed (mergedCount). Dedup does
-  //   not write mergedCount yet, so this is honestly 0 until it does.
+  // - Open reports: status is not verified.
+  // - Submitted reports: status 'submitted'; not an AI review count.
+  // - Automatic merges: unavailable until dedup history is connected.
   // - Escalated complaints: status 'reopened' (citizen/officer sent the
   //   repair back).
   const reports = allReports ?? [];
   const loading = !allReports && !reportsError;
-  const count = (value: number) => (loading ? '…' : value);
-  const aiReviewsPending = reports.filter((r) => r.status === 'submitted').length;
-  const automaticMerges = reports.reduce((sum, r) => sum + r.mergedCount, 0);
+  const count = (value: number) => (reportsError ? '—' : loading ? '…' : value);
+  const submitted = reports.filter((r) => r.status === 'submitted').length;
   const escalated = reports.filter((r) => r.status === 'reopened').length;
   const adminMetrics = [
     {
-      label: 'Open complaints',
+      label: 'Open reports',
       value: count(reports.filter((r) => r.status !== 'verified').length),
-      note: `Across ${departmentNames.length} departments`,
+      note: reportsError ? 'Live reports unavailable' : loading ? 'Loading live reports…' : 'Not marked verified',
       strong: true,
     },
-    { label: 'AI reviews pending', value: count(aiReviewsPending), note: 'Submitted, awaiting review' },
-    { label: 'Automatic merges', value: count(automaticMerges), note: 'Duplicates absorbed by dedup' },
-    { label: 'Escalations', value: count(escalated), note: 'Reopened after repair' },
+    { label: 'Submitted reports', value: count(submitted), note: reportsError ? 'Live reports unavailable' : 'Status: submitted' },
+    { label: 'Automatic merges', value: '—', note: 'Deduplication not connected' },
+    { label: 'Escalations', value: count(escalated), note: reportsError ? 'Live reports unavailable' : 'Reopened after repair' },
   ];
   const activity = [
-    { icon: 'bolt', title: 'AI reviews pending', note: 'Submitted, awaiting review', count: count(aiReviewsPending), page: 'ai-review' },
-    { icon: 'copy', title: 'Automatic merges', note: 'Duplicates absorbed by dedup', count: count(automaticMerges), page: 'merges' },
+    { icon: 'bolt', title: 'AI reviews pending', note: 'AI review not connected', count: '—', page: 'ai-review' },
+    { icon: 'copy', title: 'Automatic merges', note: 'Deduplication not connected', count: '—', page: 'merges' },
     { icon: 'alert', title: 'Escalated complaints', note: 'Reopened after repair', count: count(escalated), page: 'complaints' },
   ];
   return (
@@ -183,7 +178,7 @@ export function AdminOverview({ navigate }: { navigate: Navigate }) {
             <p className="muted">No reports yet — citizen reports will appear here as they arrive.</p>
           )}
         </Panel>
-        <Panel title="Review and merge activity" subtitle="Review pending items and see automatic merges">
+        <Panel title="Review and merge activity" subtitle="Workflow availability and live escalations">
           <ul className="activity-list">
             {activity.map((a) => (
               <li key={a.page}>
@@ -208,7 +203,6 @@ export function AdminOverview({ navigate }: { navigate: Navigate }) {
               { header: 'Open', render: (d) => d.open },
               { header: 'In progress', render: (d) => d.inProgress },
               { header: 'Verified this week', render: (d) => d.verifiedWeek },
-              { header: 'Status', render: (d) => <StatusPill status={d.status} /> },
             ]}
             rows={departmentActivity}
             onRowClick={() => go(navigate, 'departments')} />
@@ -230,7 +224,7 @@ export function Departments() {
 
   useEffect(() => subscribeStaff(
     (staff) => { setMembers(staff); setStaffError(null); },
-    (error) => setStaffError(friendlyStaffError(error)),
+    (error) => { setMembers(null); setStaffError(friendlyStaffError(error)); },
   ), []);
 
   const reportsLoading = !allReports && !reportsError;
@@ -245,16 +239,16 @@ export function Departments() {
       officers,
       // Open = not yet citizen-verified; verified this week uses the
       // history 'verified' entry, falling back to updatedAt.
-      open: reportsLoading ? '…' : mine.filter((r) => r.status !== 'verified').length,
-      verifiedWeek: reportsLoading ? '…' : mine.filter(verifiedThisWeek).length,
-      status: staffLoading ? '…' : officers.length > 0 ? 'Active' : 'No officer',
+      open: reportsError ? '—' : reportsLoading ? '…' : mine.filter((r) => r.status !== 'verified').length,
+      verifiedWeek: reportsError ? '—' : reportsLoading ? '…' : mine.filter(verifiedThisWeek).length,
+      status: staffError ? 'Unavailable' : staffLoading ? '…' : officers.length > 0 ? 'Officer assigned' : 'No officer',
     };
   });
   const query = search.trim().toLowerCase();
   const visible = rows.filter((d) => !query
     || d.name.toLowerCase().includes(query)
     || d.officers.some((o) => `${o.name} ${o.email}`.toLowerCase().includes(query)));
-  const activeCount = rows.filter((d) => d.status === 'Active').length;
+  const assignedCount = rows.filter((d) => d.status === 'Officer assigned').length;
 
   return (
     <>
@@ -271,6 +265,7 @@ export function Departments() {
             {
               header: 'Officer',
               render: (d) => {
+                if (staffError) return 'Unavailable';
                 if (staffLoading) return '…';
                 if (d.officers.length === 0) return <span className="muted">Not assigned</span>;
                 const [first, ...rest] = d.officers;
@@ -290,9 +285,9 @@ export function Departments() {
             },
           ]}
           rows={visible}
-          footer={staffLoading
-            ? `${rows.length} departments`
-            : `${activeCount} active departments`} />
+          footer={staffError ? `Staff data unavailable · ${rows.length} departments`
+            : staffLoading ? `${rows.length} departments`
+            : `${assignedCount} departments with an officer assigned`} />
         {visible.length === 0 && (
           <p className="muted">No departments match “{search.trim()}”.</p>
         )}
@@ -612,7 +607,7 @@ export function LocalityRouting() {
 
   useEffect(() => subscribeRoutingRules(
     (live) => { setRules(live); setRulesError(null); },
-    (err) => setRulesError(friendlyRoutingError(err)),
+    (err) => { setRules(null); setRulesError(friendlyRoutingError(err)); },
   ), []);
 
   const activeRules = (rules ?? []).filter((r) => r.active);
@@ -795,16 +790,19 @@ export function LocalityRouting() {
         <Panel title="Coverage"
           subtitle="Localities from real reports and active rules">
           {reportsError && <p className="notice-error" role="alert">{reportsError}</p>}
-          {allReports === null && !reportsError && rules === null && (
+          {(reportsError || rulesError) && (
+            <p className="muted">Coverage unavailable until reports and routing rules can both load.</p>
+          )}
+          {!reportsError && !rulesError && (allReports === null || rules === null) && (
             <p className="muted">Loading coverage…</p>
           )}
-          {coverage.length === 0 && (allReports !== null || rules !== null) && (
+          {allReports !== null && rules !== null && !reportsError && !rulesError && coverage.length === 0 && (
             <p className="empty-state">
               No report localities or active rules yet, so there is no
               coverage to show.
             </p>
           )}
-          {coverage.length > 0 && (
+          {allReports !== null && rules !== null && !reportsError && !rulesError && coverage.length > 0 && (
             <DataTable
               columns={[
                 { header: 'Locality', render: (c) => <strong>{c.locality}</strong> },
@@ -834,8 +832,7 @@ export function AiReviewQueue({ navigate }: { navigate: Navigate }) {
         subtitle="Low-confidence detections will be reviewed here once that workflow is connected." />
       <Panel title="Observations">
         <p className="empty-state">
-          No observations to review. AI review is not connected yet, so
-          nothing is waiting here.
+          AI review is not connected yet. Observation records and pending counts are unavailable.
         </p>
       </Panel>
     </>
@@ -852,7 +849,7 @@ export function AiReviewDetail({ navigate, stage }: {
         subtitle="AI review is not connected yet." />
       <Panel title="Review decision">
         <p className="empty-state">
-          There is no observation to review. Detections needing a human
+          Observation records are unavailable. Detections needing a human
           decision will appear in the AI review queue once it is live.
         </p>
         <div className="button-row">
@@ -871,8 +868,7 @@ export function MergeHistory({ navigate }: { navigate: Navigate }) {
         subtitle="Duplicate reports merged into one incident will be listed here." />
       <Panel title="Merges">
         <p className="empty-state">
-          No merges yet. Duplicate detection is not connected yet, so no
-          reports have been merged.
+          Duplicate detection is not connected yet. Merge records are unavailable.
         </p>
       </Panel>
     </>
@@ -885,7 +881,7 @@ export function MergeDetails({ navigate }: { navigate: Navigate; id?: string }) 
       <PageHeader title="Merged issue"
         subtitle="Duplicate detection is not connected yet." />
       <Panel title="Merge facts">
-        <p className="empty-state">There is no merged issue to show.</p>
+        <p className="empty-state">Merge records are unavailable.</p>
         <div className="button-row">
           <GhostButton onClick={() => go(navigate, 'merges')}>Back to merge history</GhostButton>
         </div>
@@ -899,7 +895,7 @@ export function Complaints({ navigate }: { navigate: Navigate }) {
   // - Escalations: status 'reopened' (repair sent back); "need action
   //   today" = reopened within the last 24 hours (history entry, else
   //   last update).
-  // - Open complaints: status != 'verified'.
+  // - Open reports: status != 'verified'.
   // - Resolved this week: verified within 7 days; median response is
   //   the median createdAt -> verified time for those reports.
   // - Queue: escalated reports plus overdue open reports (created
@@ -909,7 +905,7 @@ export function Complaints({ navigate }: { navigate: Navigate }) {
   const [priorityFilter, setPriorityFilter] = useState('All priorities');
   const reports = allReports ?? [];
   const loading = !allReports && !reportsError;
-  const count = (value: number) => (loading ? '…' : value);
+  const count = (value: number) => (reportsError ? '—' : loading ? '…' : value);
 
   const escalations = reports.filter((r) => r.status === 'reopened');
   const needActionToday = escalations.filter((r) => {
@@ -961,17 +957,17 @@ export function Complaints({ navigate }: { navigate: Navigate }) {
         subtitle="Citizen complaints about handling, and overdue cases needing action." />
       <div className="metric-grid three">
         <MetricCard label="Escalations" value={count(escalations.length)}
-          note={loading ? 'Loading live reports…'
+          note={reportsError ? 'Live reports unavailable' : loading ? 'Loading live reports…'
             : `${needActionToday} need action today (reopened in last 24h)`}
           icon="alert" strong />
-        <MetricCard label="Open complaints" value={count(open.length)}
-          note={loading ? 'Loading live reports…'
+        <MetricCard label="Open reports" value={count(open.length)}
+          note={reportsError ? 'Live reports unavailable' : loading ? 'Loading live reports…'
             : `Across ${openDepartments} department${openDepartments === 1 ? '' : 's'}`}
           icon="report" />
         <MetricCard label="Resolved this week" value={count(resolvedWeek.length)}
-          note={loading ? 'Loading live reports…'
+          note={reportsError ? 'Live reports unavailable' : loading ? 'Loading live reports…'
             : medianResponse === null
-              ? 'No verified closures this week'
+              ? 'No valid verified closure dates this week'
               : `Median response ${medianResponse.toFixed(1)} days`}
           icon="check" />
       </div>
@@ -1101,9 +1097,8 @@ export function Analytics() {
   // Live top metrics, computed from every report (admins may read them
   // all). Definitions:
   // - Total reports: every report in Firestore.
-  // - Verification rate: citizen-verified reports as a share of total.
-  // - Duplicate merges: duplicates absorbed (mergedCount). Dedup does
-  //   not write mergedCount yet, so this is honestly 0 until it does.
+  // - Verification rate: reports marked verified as a share of total.
+  // - Duplicate merges: unavailable until dedup history is connected.
   // - Median resolution: median days from createdAt to the verified
   //   history entry (else last update), over verified reports only;
   //   '—' until at least one report is verified.
@@ -1114,7 +1109,6 @@ export function Analytics() {
   const verificationRate = totalReports === 0
     ? '—'
     : `${Math.round((verifiedReports / totalReports) * 100)}%`;
-  const duplicateMerges = reports.reduce((sum, r) => sum + r.mergedCount, 0);
   const resolutionDays = reports
     .map((r) => {
       const verified = verifiedAt(r);
@@ -1133,22 +1127,22 @@ export function Analytics() {
         : (resolutionDays[mid - 1] + resolutionDays[mid]) / 2;
       return `${median.toFixed(1)} days`;
     })();
-  const metric = (value: string | number) => (loading ? '…' : value);
+  const metric = (value: string | number) => (reportsError ? '—' : loading ? '…' : value);
   return (
     <>
       <PageHeader title="Analytics" subtitle="System-wide reporting, review, and resolution trends." />
       <div className="metric-grid">
         <MetricCard label="Total reports" value={metric(totalReports)}
-          note="All citizen reports received" icon="report" strong />
+          note={reportsError ? 'Live reports unavailable' : 'All citizen reports received'} icon="report" strong />
         <MetricCard label="Verification rate" value={metric(verificationRate)}
-          note={loading ? 'Loading live reports…' : totalReports === 0
+          note={reportsError ? 'Live reports unavailable' : loading ? 'Loading live reports…' : totalReports === 0
             ? 'No reports yet'
-            : `${verifiedReports} of ${totalReports} citizen-verified`} icon="bolt" />
-        <MetricCard label="Duplicate merges" value={metric(duplicateMerges)}
-          note="Duplicates absorbed by dedup" icon="copy" />
+            : `${verifiedReports} of ${totalReports} marked verified`} icon="bolt" />
+        <MetricCard label="Duplicate merges" value="—"
+          note="Deduplication not connected" icon="copy" />
         <MetricCard label="Median resolution" value={metric(medianResolution)}
-          note={loading ? 'Loading live reports…' : resolutionDays.length === 0
-            ? 'No verified closures yet'
+          note={reportsError ? 'Live reports unavailable' : loading ? 'Loading live reports…' : resolutionDays.length === 0
+            ? 'No valid verified closure dates yet'
             : 'Report to verified closure'} icon="clock" />
       </div>
       <div className="split-2-1">
@@ -1160,7 +1154,7 @@ export function Analytics() {
             <p className="muted">No reports yet — citizen reports will appear here as they arrive.</p>
           )}
         </Panel>
-        <Panel title="By department" subtitle="Open complaints share">
+        <Panel title="By department" subtitle="Open report counts by department">
           {reportsError && <p className="notice-error" role="alert">{reportsError}</p>}
           {!allReports && !reportsError && <p className="muted">Loading live reports…</p>}
           {allReports && (() => {
@@ -1200,8 +1194,7 @@ export function AuditLog() {
         subtitle="Automated and manual actions will be recorded here." />
       <Panel title="Recent activity">
         <p className="empty-state">
-          No audit entries yet. Audit logging is not connected yet, so
-          there is no activity to show.
+          Audit logging is not connected yet. Audit records are unavailable.
         </p>
       </Panel>
     </>

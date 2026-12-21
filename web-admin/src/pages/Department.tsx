@@ -107,8 +107,8 @@ function Evidence({ report, repaired = false }: { report: LiveReport; repaired?:
     <EvidencePhoto
       repaired={repaired}
       label={repaired
-        ? 'No repair photo attached yet'
-        : `No photo attached yet · ${formatSource(report.source)} report`}
+        ? 'Repair photo unavailable in this dashboard'
+        : `Evidence photo unavailable in this dashboard · ${formatSource(report.source)} report`}
     />
   );
 }
@@ -506,10 +506,8 @@ export function MaintenanceMap({ navigate, profile }: PageProps) {
       <PageHeader title="Maintenance map"
         subtitle={`Active issue groups across ${department} localities.`}
         action={<PrimaryButton onClick={() => go(navigate, 'reports')}>→ Open reports</PrimaryButton>} />
-      <Panel title="Lahore — active groups"
-        subtitle={reports && groups.length > 0
-          ? `Largest active group · ${groups[0].locality} (${groups[0].count} open reports)`
-          : 'Open reports grouped by locality'}>
+      <Panel title="Map preview"
+        subtitle="Live geographic mapping is not connected. Actual locality counts appear below.">
         <MapPanel tall />
       </Panel>
       <Panel title="Hotspots">

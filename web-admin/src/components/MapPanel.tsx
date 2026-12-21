@@ -11,7 +11,7 @@ const clusters = [
 export default function MapPanel({ tall = false }: { tall?: boolean }) {
   return (
     <div className={tall ? 'map-panel tall' : 'map-panel'}>
-      <svg viewBox="0 0 540 280" role="img" aria-label="Illustrative maintenance map of Lahore localities">
+      <svg viewBox="0 0 540 280" role="img" aria-label="Illustrative map schematic. Roads, markers, and counts are examples; not live geographic data.">
         <rect width="540" height="280" className="map-bg" />
         {Array.from({ length: 9 }, (_, i) => (
           <line key={`v${i}`} x1={i * 68} y1="0" x2={i * 68 - 40} y2="280" className="map-street" />
@@ -31,7 +31,7 @@ export default function MapPanel({ tall = false }: { tall?: boolean }) {
           </g>
         ))}
       </svg>
-      <span className="map-tag">Illustrative map</span>
+      <span className="map-tag">Illustration only · example markers, not live data</span>
     </div>
   );
 }
