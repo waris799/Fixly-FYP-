@@ -415,6 +415,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('GPS unavailable'), findsOneWidget);
+    await tester.tap(find.text('Pothole'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, 'Johar Town, Lahore');
     await tester.scrollUntilVisible(
       find.text('Send report'),

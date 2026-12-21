@@ -544,6 +544,8 @@ void main() {
     await tester.pumpWidget(
       wrap(PhotoAiReviewScreen(reportService: fake, profile: citizen)),
     );
+    await tester.tap(find.text('Garbage'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, '   ');
     await tester.scrollUntilVisible(
       find.text('Send report'),
@@ -566,6 +568,8 @@ void main() {
     await tester.pumpWidget(
       wrap(PhotoAiReviewScreen(reportService: fake, profile: citizen)),
     );
+    await tester.tap(find.text('Garbage'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, 'Johar Town, Lahore');
     await tester.scrollUntilVisible(
       find.text('Send report'),

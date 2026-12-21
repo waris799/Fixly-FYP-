@@ -209,7 +209,7 @@ class PhotoAiReviewScreen extends StatefulWidget {
 }
 
 class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
-  late String _category = _initialCategory();
+  late String? _category = _initialCategory();
   final _localityController = TextEditingController();
   final _descriptionController = TextEditingController();
   bool _busy = false;
@@ -219,11 +219,11 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
 
   bool get _live => widget.reportService != null && widget.profile != null;
 
-  String _initialCategory() {
+  String? _initialCategory() {
     final suggested = widget.capture?.category;
     return (suggested != null && reportCategories.contains(suggested))
         ? suggested
-        : 'Pothole';
+        : null;
   }
 
   @override
@@ -250,6 +250,8 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
   }
 
   Future<void> _send() async {
+    final category = _category;
+    if (category == null) return;
     final locality = _localityController.text.trim();
     if (locality.isEmpty) {
       setState(
@@ -263,7 +265,7 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
       // Mock interface flow (screenshots/tests): no backend call.
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(
-          builder: (_) => PhotoSentScreen(category: _category),
+          builder: (_) => PhotoSentScreen(category: category),
         ),
       );
       return;
@@ -298,7 +300,7 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
       final id = await widget.reportService!.createReport(
         citizenId: profile.uid,
         citizenName: profile.name,
-        category: _category,
+        category: category,
         locality: locality,
         description: description,
         source: _source,
@@ -311,9 +313,9 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(
           builder: (_) => PhotoSentScreen(
-            category: _category,
+            category: category,
             reportId: id,
-            department: departmentForCategory(_category),
+            department: departmentForCategory(category),
           ),
         ),
       );
@@ -325,7 +327,7 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
         await store.enqueue(
           citizenId: profile.uid,
           citizenName: profile.name,
-          category: _category,
+          category: category,
           locality: locality,
           description: description,
           source: _source,
@@ -339,8 +341,8 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
         Navigator.of(context).pushReplacement(
           MaterialPageRoute<void>(
             builder: (_) => PhotoSentScreen(
-              category: _category,
-              department: departmentForCategory(_category),
+              category: category,
+              department: departmentForCategory(category),
               queued: true,
             ),
           ),
@@ -389,11 +391,19 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
                 body: 'Pick the category that best matches this issue.',
                 icon: Icons.edit_note_outlined,
               )
-            else
+            else if (suggested != null)
               InfoBanner(
                 title: 'AI suggestion: $suggested',
-                body: 'Confidence 87%. Change the category if this is wrong.',
+                body: 'Change the category if this is wrong.',
                 icon: Icons.auto_awesome_outlined,
+              )
+            else
+              const InfoBanner(
+                title: 'Choose a category',
+                body:
+                    'No category was detected for this photo. '
+                    'Pick the category that best matches this issue.',
+                icon: Icons.category_outlined,
               ),
             const SizedBox(height: 20),
             Wrap(
@@ -500,7 +510,7 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
               label: _busy ? 'Sending…' : 'Send report',
               icon: Icons.send_outlined,
               loading: _busy,
-              onPressed: _busy ? null : _send,
+              onPressed: (_busy || _category == null) ? null : _send,
             ),
           ],
         ),
