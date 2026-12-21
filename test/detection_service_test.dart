@@ -1,6 +1,6 @@
-import 'dart:ui';
-
+import 'package:fixly/features/camera/camera_page.dart';
 import 'package:fixly/services/detection_service.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Builds a flattened [1, 7, candidates] YOLO output from rows of
@@ -109,6 +109,55 @@ void main() {
       const a = Rect.fromLTWH(0, 0, 0.5, 0.5);
       expect(rectIou(a, a), closeTo(1, 1e-9));
       expect(rectIou(a, const Rect.fromLTWH(0.5, 0.5, 0.5, 0.5)), 0);
+    });
+  });
+
+  group('resolveLiveDetectionState', () {
+    DetectedObject overlay(Detection detection) => DetectedObject(
+      label: detection.category,
+      confidence: detection.confidence,
+      normalizedRect: detection.normalizedRect,
+      color: Colors.lime,
+    );
+
+    test('unavailable inference clears previous overlay boxes', () async {
+      final previous = await resolveLiveDetectionState(
+        Future.value(
+          const DetectionResult(
+            detections: [
+              Detection(
+                classIndex: 0,
+                label: 'pothole',
+                category: 'Pothole',
+                confidence: 0.9,
+                normalizedRect: Rect.fromLTWH(0.2, 0.2, 0.4, 0.4),
+              ),
+            ],
+            latencyMs: 42,
+            available: true,
+          ),
+        ),
+        overlay,
+      );
+      expect(previous.objects, hasLength(1));
+
+      final unavailable = await resolveLiveDetectionState(
+        Future.value(const DetectionResult.unavailable('model missing')),
+        overlay,
+      );
+      expect(unavailable.available, isFalse);
+      expect(unavailable.latencyMs, isNull);
+      expect(unavailable.objects, isEmpty);
+    });
+
+    test('thrown inference failure clears overlay boxes', () async {
+      final failed = await resolveLiveDetectionState(
+        Future<DetectionResult>.error(StateError('inference failed')),
+        overlay,
+      );
+      expect(failed.available, isFalse);
+      expect(failed.latencyMs, isNull);
+      expect(failed.objects, isEmpty);
     });
   });
 }

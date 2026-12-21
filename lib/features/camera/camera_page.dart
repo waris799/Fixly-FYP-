@@ -228,6 +228,44 @@ class DetectedObject {
   final Color color;
 }
 
+typedef LiveDetectionState = ({
+  bool available,
+  int? latencyMs,
+  List<DetectedObject> objects,
+});
+
+/// Resolves one live-inference attempt into overlay state.
+///
+/// An unavailable result or a thrown inference failure always clears
+/// the overlay: boxes from an earlier frame must never remain visible
+/// as though they were current detections.
+Future<LiveDetectionState> resolveLiveDetectionState(
+  Future<DetectionResult> inference,
+  DetectedObject Function(Detection detection) toOverlay,
+) async {
+  try {
+    final result = await inference;
+    if (!result.available) {
+      return (
+        available: false,
+        latencyMs: null,
+        objects: const <DetectedObject>[],
+      );
+    }
+    return (
+      available: true,
+      latencyMs: result.latencyMs,
+      objects: result.detections.map(toOverlay).toList(),
+    );
+  } catch (_) {
+    return (
+      available: false,
+      latencyMs: null,
+      objects: const <DetectedObject>[],
+    );
+  }
+}
+
 class ObjectDetectionPainter extends CustomPainter {
   ObjectDetectionPainter({required this.objects});
 
@@ -456,17 +494,18 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         _detecting = true;
         _lastInference = now;
         try {
-          final result = await _detection.detectCameraImage(
-            frame,
-            sensorOrientation: camera.description.sensorOrientation,
+          final state = await resolveLiveDetectionState(
+            _detection.detectCameraImage(
+              frame,
+              sensorOrientation: camera.description.sensorOrientation,
+            ),
+            _toOverlay,
           );
           if (!mounted) return;
           setState(() {
-            _detectionAvailable = result.available;
-            _lastLatencyMs = result.available ? result.latencyMs : null;
-            if (result.available) {
-              _detectedObjects = result.detections.map(_toOverlay).toList();
-            }
+            _detectionAvailable = state.available;
+            _lastLatencyMs = state.latencyMs;
+            _detectedObjects = state.objects;
           });
         } finally {
           _detecting = false;
