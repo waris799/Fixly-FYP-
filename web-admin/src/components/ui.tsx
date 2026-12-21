@@ -53,22 +53,20 @@ export function Facts({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
-/** CSS/SVG stand-in for report evidence photos until storage is wired. */
+/** Labelled no-photo state until report photos are wired. Category-neutral:
+ *  it must never imply a detection, a category, or a repaired scene. */
 export function EvidencePhoto({ label, repaired = false }: { label: string; repaired?: boolean }) {
   return (
     <figure className={repaired ? 'evidence repaired' : 'evidence'}>
       <svg viewBox="0 0 400 240" role="img" aria-label={label}>
-        <rect width="400" height="240" fill="#5b605c" />
-        <polygon points="40,240 165,60 235,60 360,240" fill="#6d726d" />
-        <line x1="200" y1="240" x2="200" y2="70" stroke="#e8e2c8" strokeWidth="5" strokeDasharray="16 12" />
-        {!repaired && <ellipse cx="200" cy="180" rx="72" ry="34" fill="#2e2b28" />}
-        {!repaired && <rect x="118" y="132" width="164" height="92" fill="none" stroke="#d8f780" strokeWidth="3" rx="6" />}
-        {!repaired && (
-          <g>
-            <rect x="118" y="108" width="86" height="24" fill="#d8f780" rx="5" />
-            <text x="128" y="125" fontSize="14" fontWeight="700" fill="#142c24">Pothole</text>
-          </g>
-        )}
+        <rect width="400" height="240" fill="#eef1ee" />
+        <rect x="24" y="24" width="352" height="192" fill="none"
+          stroke="#9aa79e" strokeWidth="2" strokeDasharray="8 6" rx="10" />
+        <circle cx="200" cy="104" r="20" fill="none" stroke="#7d8b81" strokeWidth="3" />
+        <path d="M168 148 L190 124 L206 138 L218 128 L234 148 Z" fill="#7d8b81" />
+        <text x="200" y="186" textAnchor="middle" fontSize="15" fontWeight="700" fill="#42544a">
+          No photo attached
+        </text>
       </svg>
       <figcaption>{label}</figcaption>
     </figure>

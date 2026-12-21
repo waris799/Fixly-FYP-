@@ -9,9 +9,9 @@ import { auth, db } from './firebase';
 //
 // Data model:
 //   reports/{id} { citizenId, citizenName, category, department, locality,
-//     description, source, status, severity, assignedEmployeeId,
-//     assignedEmployeeName, createdAt, updatedAt,
-//     history: [{ status, at, by, byUid, note }], photoUrl }
+//     latitude, longitude, description, source, status, severity,
+//     assignedEmployeeId, assignedEmployeeName, createdAt, updatedAt,
+//     history: [{ status, at, by, byUid, note }], photoUrl, photoHash }
 //
 // Rules (../../firebase/firestore.rules): staff read/update reports in their
 // own department, admins read/update all, staff may list users in their
@@ -65,6 +65,8 @@ export interface LiveReport {
   category: string;
   department: string;
   locality: string;
+  latitude: number | null;
+  longitude: number | null;
   description: string;
   source: string;
   status: ReportStatus | string;
@@ -102,6 +104,13 @@ function asString(value: unknown): string {
 
 function asNullableString(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/** Coordinate within range, else null (never invent a position). */
+function asCoordinate(value: unknown, min: number, max: number): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+    ? value
+    : null;
 }
 
 /** Firestore Timestamp | Date | epoch ms | ISO string | {seconds} -> Date. */
@@ -152,6 +161,8 @@ export function parseReport(id: string, data: Record<string, unknown>): LiveRepo
     category: asString(data.category),
     department: asString(data.department),
     locality: asString(data.locality),
+    latitude: asCoordinate(data.latitude, -90, 90),
+    longitude: asCoordinate(data.longitude, -180, 180),
     description: asString(data.description),
     source: asString(data.source),
     status: asString(data.status) || 'submitted',

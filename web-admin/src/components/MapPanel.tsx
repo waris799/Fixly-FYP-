@@ -1,37 +1,82 @@
-// Illustrative SVG map placeholder — no external map tiles or libraries.
-// Replace with a real map (and live incident coordinates) when the backend lands.
-const clusters = [
-  { x: 150, y: 92, n: 2, label: 'Garden Town' },
-  { x: 330, y: 130, n: 4, label: 'Model Town', main: true },
-  { x: 430, y: 84, n: 1 },
-  { x: 452, y: 196, n: 3 },
-  { x: 132, y: 204, n: 1 },
-];
+import type { LiveReport } from '../reports';
 
-export default function MapPanel({ tall = false }: { tall?: boolean }) {
+// Relative-position plot of real report coordinates. There is no basemap:
+// pins are placed from latitude/longitude only, grouped by locality, and
+// the panel says so. Reports without coordinates are never given a pin;
+// with no coordinates at all the panel is an honest list-only state.
+type MapReport = Pick<LiveReport, 'id' | 'locality' | 'latitude' | 'longitude' | 'status'>;
+
+interface PinGroup {
+  locality: string;
+  count: number;
+  latitude: number;
+  longitude: number;
+}
+
+function groupPins(reports: MapReport[]): PinGroup[] {
+  const groups = new Map<string, PinGroup & { latSum: number; lngSum: number }>();
+  for (const report of reports) {
+    if (report.status === 'verified') continue;
+    if (report.latitude === null || report.longitude === null) continue;
+    const locality = report.locality || 'Unknown locality';
+    const group = groups.get(locality) ?? {
+      locality, count: 0, latitude: 0, longitude: 0, latSum: 0, lngSum: 0,
+    };
+    group.count += 1;
+    group.latSum += report.latitude;
+    group.lngSum += report.longitude;
+    groups.set(locality, group);
+  }
+  return [...groups.values()]
+    .map((g) => ({
+      locality: g.locality, count: g.count,
+      latitude: g.latSum / g.count, longitude: g.lngSum / g.count,
+    }))
+    .sort((a, b) => b.count - a.count);
+}
+
+export default function MapPanel({ tall = false, reports = [] }: {
+  tall?: boolean; reports?: MapReport[];
+}) {
+  const pins = groupPins(reports);
+  const located = pins.reduce((sum, p) => sum + p.count, 0);
+  if (pins.length === 0) {
+    return (
+      <div className={tall ? 'map-panel tall' : 'map-panel'}>
+        <p className="empty-state">
+          No report coordinates available yet — open reports are listed by locality, not plotted.
+        </p>
+        <span className="map-tag">List only · no coordinates yet</span>
+      </div>
+    );
+  }
+  const lats = pins.map((p) => p.latitude);
+  const lngs = pins.map((p) => p.longitude);
+  const minLat = Math.min(...lats); const maxLat = Math.max(...lats);
+  const minLng = Math.min(...lngs); const maxLng = Math.max(...lngs);
+  const project = (p: PinGroup) => ({
+    x: maxLng === minLng ? 270 : 60 + ((p.longitude - minLng) / (maxLng - minLng)) * 420,
+    y: maxLat === minLat ? 140 : 240 - ((p.latitude - minLat) / (maxLat - minLat)) * 200,
+  });
   return (
     <div className={tall ? 'map-panel tall' : 'map-panel'}>
-      <svg viewBox="0 0 540 280" role="img" aria-label="Illustrative maintenance map of Lahore localities">
+      <svg viewBox="0 0 540 280" role="img"
+        aria-label={`Relative positions of ${located} located open reports grouped by locality`}>
         <rect width="540" height="280" className="map-bg" />
-        {Array.from({ length: 9 }, (_, i) => (
-          <line key={`v${i}`} x1={i * 68} y1="0" x2={i * 68 - 40} y2="280" className="map-street" />
-        ))}
-        {Array.from({ length: 6 }, (_, i) => (
-          <line key={`h${i}`} x1="0" y1={i * 56} x2="540" y2={i * 56 + 24} className="map-street" />
-        ))}
-        <path d="M0 210 C140 190 300 230 540 180" className="map-arterial" />
-        <path d="M120 280 C160 180 210 90 300 0" className="map-arterial" />
-        <path d="M420 280 C430 190 470 90 540 30" className="map-road" />
-        {clusters.map((c) => (
-          <g key={`${c.x}-${c.y}`}>
-            {c.main && <circle cx={c.x} cy={c.y} r="52" className="map-halo" />}
-            <circle cx={c.x} cy={c.y} r={c.main ? 17 : 14} className={c.main ? 'map-pin main' : 'map-pin'} />
-            <text x={c.x} y={c.y + 5} textAnchor="middle" className={c.main ? 'map-pin-text main' : 'map-pin-text'}>{c.n}</text>
-            {c.label && <text x={c.x} y={c.y - 26} textAnchor="middle" className="map-label">{c.label}</text>}
-          </g>
-        ))}
+        {pins.map((p, i) => {
+          const { x, y } = project(p);
+          const main = i === 0;
+          return (
+            <g key={p.locality}>
+              <circle cx={x} cy={y} r={main ? 17 : 14} className={main ? 'map-pin main' : 'map-pin'} />
+              <text x={x} y={y + 5} textAnchor="middle"
+                className={main ? 'map-pin-text main' : 'map-pin-text'}>{p.count}</text>
+              <text x={x} y={y - 26} textAnchor="middle" className="map-label">{p.locality}</text>
+            </g>
+          );
+        })}
       </svg>
-      <span className="map-tag">Illustrative map</span>
+      <span className="map-tag">Live report coordinates · relative positions, no basemap</span>
     </div>
   );
 }

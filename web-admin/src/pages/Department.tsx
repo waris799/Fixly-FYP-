@@ -226,7 +226,7 @@ export function DepartmentOverview({ navigate, profile }: PageProps) {
             : <p className="muted">{error ? 'Live reports unavailable.' : 'Loading live reports…'}</p>}
         </Panel>
         <Panel title="Maintenance hotspots" subtitle="Nearby issues grouped for field planning">
-          <MapPanel />
+          <MapPanel reports={list} />
           <p className="highlight-note">
             {reports && groups.length > 0
               ? `Largest active group · ${groups[0].locality} (${groups[0].count} open)`
@@ -506,11 +506,11 @@ export function MaintenanceMap({ navigate, profile }: PageProps) {
       <PageHeader title="Maintenance map"
         subtitle={`Active issue groups across ${department} localities.`}
         action={<PrimaryButton onClick={() => go(navigate, 'reports')}>→ Open reports</PrimaryButton>} />
-      <Panel title="Lahore — active groups"
+      <Panel title="Active groups by locality"
         subtitle={reports && groups.length > 0
           ? `Largest active group · ${groups[0].locality} (${groups[0].count} open reports)`
           : 'Open reports grouped by locality'}>
-        <MapPanel tall />
+        <MapPanel tall reports={reports ?? []} />
       </Panel>
       <Panel title="Hotspots">
         <LiveState error={error} loading={!reports && !error}
