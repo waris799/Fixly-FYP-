@@ -315,8 +315,10 @@ class LocalStore {
   /// reports stay queued for their next sign-in). Returns how many
   /// were submitted.
   ///
-  /// Idempotent: the queued id is the Firestore document id, so a
-  /// retry after a lost acknowledgement rewrites the same document.
+  /// Idempotent: the queued id is the Firestore document id and the
+  /// service creates-if-absent in a transaction, so a retry after a
+  /// lost acknowledgement succeeds without duplicating or resetting
+  /// the report; an id collision is terminal.
   /// Failures record the attempt, schedule [outboxBackoff], and turn
   /// terminal ([PendingState.failed]) after [outboxMaxAttempts] or on
   /// a permission error; terminal reports are skipped unless [force]
@@ -361,7 +363,9 @@ class LocalStore {
         } catch (e) {
           final attempts = report.attempts + 1;
           final message = e.toString();
-          final nonRetryable = message.contains('does not have permission');
+          final nonRetryable =
+              (e is ReportException && e.terminal) ||
+              message.contains('does not have permission');
           final terminal = nonRetryable || attempts >= outboxMaxAttempts;
           _pending = [
             for (final r in _pending)

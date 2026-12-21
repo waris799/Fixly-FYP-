@@ -508,7 +508,13 @@ void main() {
     expect(fake.reports.single.department, 'Sanitation');
     expect(fake.reports.single.status, ReportStatus.submitted);
     expect(find.text('Report sent'), findsOneWidget);
-    expect(find.textContaining('#TESTRE'), findsOneWidget);
+    // Stable id generated before first submit and used as doc id.
+    expect(fake.lastReportId, isNotNull);
+    expect(fake.reports.single.id, fake.lastReportId);
+    expect(
+      find.textContaining('#${shortReportId(fake.lastReportId!)}'),
+      findsOneWidget,
+    );
     expect(find.textContaining('Sanitation'), findsOneWidget);
   });
 

@@ -104,7 +104,9 @@ service cloud.firestore {
 
     function validHistoryEntry(entry, expectedStatus) {
       return entry is map
-        && entry.keys().hasOnly(['status', 'at', 'by', 'note'])
+        && entry.keys().hasOnly(['status', 'at', 'by', 'byUid', 'note'])
+        // byUid (written by current clients) must be the actor.
+        && entry.get('byUid', request.auth.uid) == request.auth.uid
         && entry.get('status', '') == expectedStatus
         && isPlausibleTimestamp(entry.get('at', null))
         && isString(entry.get('by', ''), 1, 100)
@@ -272,7 +274,15 @@ service cloud.firestore {
     }
 
     match /reports/{reportId} {
-      allow get, list: if isAdmin()
+      // Absent-document get is allowed for signed-in users so the
+      // mobile create-if-absent transaction (stable report id,
+      // lost-ack replay) can read before writing; it reveals only
+      // that the id does not exist. List stays restricted below.
+      allow get: if (signedIn() && resource == null)
+        || isAdmin()
+        || (signedIn() && resource.data.get('citizenId', '') == request.auth.uid)
+        || staffDepartmentMatches(resource.data);
+      allow list: if isAdmin()
         || (signedIn() && resource.data.get('citizenId', '') == request.auth.uid)
         || staffDepartmentMatches(resource.data);
 

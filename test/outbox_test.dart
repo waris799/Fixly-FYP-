@@ -174,4 +174,79 @@ void main() {
     expect(store.pendingReports.single.attempts, outboxMaxAttempts);
     expect(store.pendingReports.single.isTerminal, isTrue);
   });
+
+  test('terminal id-collision error stops automatic retries', () async {
+    final dir = await Directory.systemTemp.createTemp('fixly_outbox_');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = await _store(dir);
+    await _enqueue(store, id: 'stable-id');
+    final reports = _FakeReports()
+      ..error = const ReportException('id exists', terminal: true);
+    await store.flushPending(reports, citizenId: 'citizen-1');
+    expect(store.pendingReports.single.isTerminal, isTrue);
+    expect(store.pendingReports.single.attempts, 1);
+  });
+
+  _idempotentCreateTests();
+}
+
+void _idempotentCreateTests() {
+  Map<String, dynamic> doc({String citizenId = 'citizen-1', String category = 'Pothole'}) =>
+      buildReportDocument(
+        citizenId: citizenId,
+        citizenName: 'Citizen One',
+        category: category,
+        locality: 'Johar Town, Lahore',
+        description: '',
+        source: 'photo',
+        now: DateTime(2026, 12, 21),
+      );
+
+  test('write-success/ack-loss/replay creates exactly one document', () async {
+    final store = <String, Map<String, dynamic>>{};
+    var writes = 0;
+    Future<void> attempt() => runIdempotentCreate(
+          readExisting: () async => store['stable-id'],
+          write: () {
+            writes++;
+            store['stable-id'] = doc();
+          },
+          document: doc(),
+        );
+    await attempt(); // write succeeds, acknowledgement lost
+    await attempt(); // queued replay with the same stable id
+    expect(writes, 1);
+    expect(store.length, 1);
+  });
+
+  test('replay after report progressed still succeeds without writing', () async {
+    final existing = doc()
+      ..['status'] = 'assigned'
+      ..['assignedEmployeeId'] = 'emp-1'
+      ..['department'] = 'Sanitation'; // routing changed since first write
+    var writes = 0;
+    await runIdempotentCreate(
+      readExisting: () async => existing,
+      write: () => writes++,
+      document: doc(),
+    );
+    expect(writes, 0);
+    expect(existing['status'], 'assigned');
+  });
+
+  test('id collision with different owner/payload is terminal, no overwrite',
+      () async {
+    final existing = doc(citizenId: 'citizen-2', category: 'Garbage');
+    var writes = 0;
+    await expectLater(
+      runIdempotentCreate(
+        readExisting: () async => existing,
+        write: () => writes++,
+        document: doc(),
+      ),
+      throwsA(isA<ReportException>().having((e) => e.terminal, 'terminal', isTrue)),
+    );
+    expect(writes, 0);
+    expect(existing['citizenId'], 'citizen-2');
+  });
 }

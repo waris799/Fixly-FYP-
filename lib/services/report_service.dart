@@ -333,9 +333,14 @@ List<Report> sortReportsNewestFirst(List<Report> reports) {
 
 /// User-facing report failure. [message] is safe to show as-is.
 class ReportException implements Exception {
-  const ReportException(this.message);
+  const ReportException(this.message, {this.terminal = false});
 
   final String message;
+
+  /// True when retrying can never succeed (e.g. the stable report id
+  /// already exists with a different owner/payload). The offline
+  /// outbox stops automatic retries for terminal failures.
+  final bool terminal;
 
   @override
   String toString() => message;
@@ -355,6 +360,61 @@ String friendlyReportError(String code) {
   };
 }
 
+/// Citizen-owned payload fields compared when a stable report id is
+/// replayed. Routing-derived fields (department/routingRule*),
+/// lifecycle fields (status/assignment/severity) and timestamps are
+/// excluded: routing rules may change between attempts and the
+/// report may already have progressed after a lost acknowledgement.
+const List<String> reportPayloadFields = [
+  'citizenId',
+  'citizenName',
+  'category',
+  'locality',
+  'description',
+  'source',
+  'latitude',
+  'longitude',
+  'gpsAccuracyM',
+  'photoHash',
+  'photoUrl',
+];
+
+/// True when [existing] is the same citizen report as [document]
+/// (same owner and payload), so a replayed create is a success
+/// without writing. Pure and unit tested.
+bool reportPayloadMatches(
+  Map<String, dynamic> existing,
+  Map<String, dynamic> document,
+) {
+  for (final field in reportPayloadFields) {
+    if (existing[field] != document[field]) return false;
+  }
+  return true;
+}
+
+/// Idempotent create core, run inside a Firestore transaction by
+/// [FirebaseReportService]: create when absent; when present with
+/// the same owner+payload, succeed without writing (lost-ack
+/// replay); when present with a different owner/payload, fail
+/// terminally (id collision) and never overwrite.
+Future<void> runIdempotentCreate({
+  required Future<Map<String, dynamic>?> Function() readExisting,
+  required void Function() write,
+  required Map<String, dynamic> document,
+}) async {
+  final existing = await readExisting();
+  if (existing == null) {
+    write();
+    return;
+  }
+  if (reportPayloadMatches(existing, document)) return;
+  throw const ReportException(
+    'This report id already exists with different details. '
+    'Please submit the report again.',
+    terminal: true,
+  );
+}
+
 /// Report operations the screens depend on.
 ///
 /// Screens take an optional [ReportService] plus the signed-in
@@ -368,9 +428,10 @@ abstract class ReportService {
   /// returns the new document id. [source] is `photo`, `manual` or
   /// `dashcam`. Coordinates/photo hash are attached when available.
   ///
-  /// [reportId] sets the document id explicitly; the offline queue
-  /// uses its device-generated id so a retried flush overwrites the
-  /// same document instead of duplicating the report.
+  /// [reportId] sets the document id explicitly. Callers generate
+  /// one stable id before the first submit and carry it into the
+  /// offline queue on failure, so a lost acknowledgement replays
+  /// against the same document instead of duplicating the report.
   Future<String> createReport({
     required String citizenId,
     required String citizenName,
@@ -483,12 +544,28 @@ class FirebaseReportService implements ReportService {
         routingRuleId: rule?.id,
         routingPriority: rule?.priority,
       );
-      if (reportId != null) {
-        await _reports.doc(reportId).set(document);
-        return reportId;
+      if (reportId == null) {
+        final doc = await _reports.add(document);
+        return doc.id;
       }
-      final doc = await _reports.add(document);
-      return doc.id;
+      // Create-if-absent transaction: a plain set() retry would be
+      // an update, which the phase-2 rules reject, and could reset
+      // status/history. If the document already exists (the first
+      // write succeeded but its acknowledgement was lost), verify
+      // owner+payload and succeed without writing; a mismatch is a
+      // terminal id collision.
+      final ref = _reports.doc(reportId);
+      await _firestore.runTransaction((transaction) async {
+        await runIdempotentCreate(
+          readExisting: () async {
+            final snapshot = await transaction.get(ref);
+            return snapshot.exists ? snapshot.data() : null;
+          },
+          write: () => transaction.set(ref, document),
+          document: document,
+        );
+      });
+      return reportId;
     } on FirebaseException catch (e) {
       throw ReportException(friendlyReportError(e.code));
     }

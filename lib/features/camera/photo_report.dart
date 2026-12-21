@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/theme.dart';
 import '../../models/capture.dart';
@@ -276,6 +277,11 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
     });
     final profile = widget.profile!;
     final description = _descriptionController.text;
+    // One stable id generated before the first submit and carried
+    // into the offline queue on failure: if the write succeeds but
+    // its acknowledgement is lost, the queued replay targets the
+    // same document instead of creating a duplicate.
+    final reportId = const Uuid().v4();
 
     // Retain + hash the evidence on device before submitting, so
     // both the live report and a queued offline copy carry the hash.
@@ -287,7 +293,7 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
       try {
         evidencePath = await store.retainEvidence(
           capture.file.path,
-          'evidence-${DateTime.now().millisecondsSinceEpoch}',
+          reportId,
         );
         photoHash = await store.hashEvidence(evidencePath);
       } catch (_) {
@@ -298,6 +304,7 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
 
     try {
       final id = await widget.reportService!.createReport(
+        reportId: reportId,
         citizenId: profile.uid,
         citizenName: profile.name,
         category: category,
@@ -325,6 +332,7 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
       // of losing the capture to a network error.
       if (store != null) {
         await store.enqueue(
+          id: reportId,
           citizenId: profile.uid,
           citizenName: profile.name,
           category: category,
