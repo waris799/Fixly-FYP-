@@ -41,8 +41,10 @@ export default function App() {
   // Firebase Auth persists the session, so a returning user with a valid
   // dashboard role goes straight to their workspace. The role comes from
   // the Firestore users/{uid} document: admin -> administration,
-  // officer/employee -> department. Citizens and accounts without a
-  // profile document have no dashboard access and are signed back out.
+  // officer -> department. Field employees, citizens, disabled accounts
+  // (status other than 'active', mirroring the rules' activeRole) and
+  // accounts without a profile document have no dashboard access and
+  // are signed back out with an honest notice.
   useEffect(() => {
     let cancelled = false;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
@@ -52,11 +54,15 @@ export default function App() {
       }
       try {
         const profile = await fetchUserProfile(user.uid);
-        const workspace = workspaceForRole(profile?.role);
+        const workspace = workspaceForRole(profile?.role, profile?.status);
         if (!profile || !workspace) {
           await signOut(auth);
           if (!cancelled) {
-            setNotice('This account does not have dashboard access');
+            setNotice(profile?.status !== undefined && profile.status !== 'active'
+              ? 'This account has been disabled. Ask the administrator to re-enable it.'
+              : profile?.role === 'employee'
+                ? 'Field employee accounts use the Fixly mobile app, not this dashboard.'
+                : 'This account does not have dashboard access');
             setAuthState({ status: 'signedOut' });
           }
           return;

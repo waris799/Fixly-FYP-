@@ -465,7 +465,16 @@ export function Assignment({ navigate, profile, id }: PageProps & { id?: string 
             {visibleEmployees.length > 0 && (
               <DataTable
                 columns={[
-                  { header: 'Employee', render: (e) => <strong>{e.name || '—'}</strong> },
+                  {
+                    header: 'Employee',
+                    render: (e) => (
+                      <>
+                        <strong>{e.name || '—'}</strong>
+                        {!e.name && <small> · no profile name — cannot assign</small>}
+                        {e.status !== 'active' && <small> · account not active — cannot assign</small>}
+                      </>
+                    ),
+                  },
                   { header: 'Email', render: (e) => e.email || '—' },
                   { header: 'Active tasks', render: (e) => employeeLoad(reports, e.uid).active },
                   { header: 'Completed', render: (e) => employeeLoad(reports, e.uid).completed },
@@ -473,7 +482,7 @@ export function Assignment({ navigate, profile, id }: PageProps & { id?: string 
                     header: 'Assign',
                     render: (e) => (
                       <button type="button" className="btn-ghost"
-                        disabled={assigningUid !== null}
+                        disabled={assigningUid !== null || !e.name || e.status !== 'active'}
                         onClick={() => void assign(e)}>
                         {assigningUid === e.uid ? 'Assigning…' : 'Assign'}
                       </button>

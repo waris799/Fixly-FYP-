@@ -8,7 +8,8 @@ import {
 } from '../staff';
 import type { StaffRecord, StaffRole } from '../staff';
 import {
-  escalateReport, shortReportId, statusLabel, useAllReports, useReport,
+  escalateReport, escalationTarget, shortReportId, statusLabel,
+  useAllReports, useReport,
 } from '../reports';
 import type { LiveReport } from '../reports';
 import {
@@ -1054,36 +1055,56 @@ export function EscalationDetail({ navigate, id }: { navigate: Navigate; id?: st
               ['Citizen', report.citizenName || '—'],
               ['Locality', report.locality || '—'],
             ]} />
-            <form className="form-grid single" onSubmit={async (e) => {
-              e.preventDefault();
-              setSaving(true);
-              setSaveError(null);
-              try {
-                await escalateReport(
-                  report,
-                  auth.currentUser?.displayName
-                    || auth.currentUser?.email
-                    || 'Administrator',
-                  note,
+            {(() => {
+              const target = escalationTarget(report);
+              if (target.status === null) {
+                return (
+                  <>
+                    <p className="empty-state">{target.reason}</p>
+                    <div className="button-row">
+                      <GhostButton onClick={() => go(navigate, 'complaints')}>Back to complaints</GhostButton>
+                    </div>
+                  </>
                 );
-                go(navigate, 'complaints');
-              } catch {
-                setSaveError('Could not record the escalation. Please try again.');
-                setSaving(false);
               }
-            }}>
-              <label>Action note
-                <textarea rows={3} placeholder="What should the department do next?"
-                  value={note} onChange={(e) => setNote(e.target.value)} />
-              </label>
-              {saveError && <p className="notice-error" role="alert">{saveError}</p>}
-              <div className="button-row">
-                <button type="submit" className="btn-primary" disabled={saving}>
-                  {saving ? 'Escalating…' : 'Escalate to department officer'}
-                </button>
-                <GhostButton onClick={() => go(navigate, 'complaints')}>Back to complaints</GhostButton>
-              </div>
-            </form>
+              return (
+                <form className="form-grid single" onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSaving(true);
+                  setSaveError(null);
+                  try {
+                    await escalateReport(
+                      report,
+                      auth.currentUser?.displayName
+                        || auth.currentUser?.email
+                        || 'Administrator',
+                      note,
+                    );
+                    go(navigate, 'complaints');
+                  } catch (err) {
+                    setSaveError(err instanceof Error && err.message
+                      ? err.message
+                      : 'Could not record the escalation. Please try again.');
+                    setSaving(false);
+                  }
+                }}>
+                  <label>Action note
+                    <textarea rows={3} placeholder="What should the department do next?"
+                      value={note} onChange={(e) => setNote(e.target.value)} />
+                  </label>
+                  {saveError && <p className="notice-error" role="alert">{saveError}</p>}
+                  <div className="button-row">
+                    <button type="submit" className="btn-primary" disabled={saving}>
+                      {saving ? 'Escalating…'
+                        : target.status === 'reopened'
+                          ? 'Escalate — reopen for department officer'
+                          : 'Escalate — return to assigned queue'}
+                    </button>
+                    <GhostButton onClick={() => go(navigate, 'complaints')}>Back to complaints</GhostButton>
+                  </div>
+                </form>
+              );
+            })()}
           </>
         )}
         {!report && (

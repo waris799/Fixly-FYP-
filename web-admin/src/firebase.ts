@@ -39,6 +39,9 @@ export interface UserProfile {
   email?: string;
   role?: UserRole | string;
   department?: string;
+  /** Mirrors the rules' activeRole: absent means active; anything
+   *  other than 'active' (e.g. 'disabled') has no access. */
+  status?: string;
 }
 
 /** Read the signed-in user's profile document; null when it does not exist. */
@@ -48,11 +51,20 @@ export async function fetchUserProfile(uid: string): Promise<UserProfile | null>
 }
 
 /**
- * Dashboard workspace for a role, or null when the account has no dashboard
- * access (citizens use the mobile app; a missing profile has no role at all).
+ * Dashboard workspace for a profile, or null when the account has no
+ * dashboard access. Mirrors the Firestore rules: activeRole requires
+ * status 'active' (absent counts as active), and employees may read
+ * only their assigned reports and cannot list users — the department
+ * workspace (department-wide lists, assignment, verification) would
+ * permission-deny for them, so field employees use the mobile app.
+ * Citizens use the mobile app too; a missing profile has no role.
  */
-export function workspaceForRole(role: UserProfile['role']): Workspace | null {
+export function workspaceForRole(
+  role: UserProfile['role'],
+  status?: UserProfile['status'],
+): Workspace | null {
+  if (status !== undefined && status !== 'active') return null;
   if (role === 'admin') return 'admin';
-  if (role === 'officer' || role === 'employee') return 'department';
+  if (role === 'officer') return 'department';
   return null;
 }
