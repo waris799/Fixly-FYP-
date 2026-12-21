@@ -43,7 +43,7 @@ against the Firestore emulator — see that folder's README).
    can read only `active == true` rules (mobile already queries
    `active == true`); the admin page lists all rules as admin.
 6. **History cap.** Updates are denied once a report's history
-   exceeds 20 entries (unrolled prefix check / expression limit).
+   contains 20 or more entries (unrolled prefix check / expression limit).
    At ~4 entries per reopen cycle that is roughly 4 reopen cycles;
    decide whether that is acceptable or needs a data-model change
    (e.g. history subcollection) before publishing.

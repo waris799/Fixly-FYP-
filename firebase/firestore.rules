@@ -121,13 +121,13 @@ service cloud.firestore {
 
     // History grows by exactly one entry, old entries byte-identical
     // (prefix check unrolled; rules have no loops). Updates denied
-    // once history exceeds 20 entries.
+    // when history already contains 20 or more entries.
     function historyAppend(oldData, newData) {
       let oldH = oldData.get('history', []);
       let newH = newData.get('history', null);
       return oldH is list
         && newH is list
-        && oldH.size() <= 20
+        && oldH.size() < 20
         && newH.size() == oldH.size() + 1
         && (oldH.size() <= 0 || newH[0] == oldH[0])
         && (oldH.size() <= 1 || newH[1] == oldH[1])

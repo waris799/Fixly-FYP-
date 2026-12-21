@@ -21,7 +21,7 @@ java -jar cloud-firestore-emulator-v1.19.8.jar \
 NO_PROXY=localhost FIRESTORE_EMULATOR_HOST=localhost:18085 npm test
 ```
 
-Expected: `RESULT: 130 passed, 0 failed, 130 total`, with no
+Expected: `RESULT: 132 passed, 0 failed, 132 total`, with no
 "maximum of 1000 expressions" errors in the output (a deny case
 passing only because evaluation blew the expression limit is a bug,
 not a pass — grep the output for `1000`).

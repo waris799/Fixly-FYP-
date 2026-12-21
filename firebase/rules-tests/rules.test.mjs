@@ -103,6 +103,19 @@ REPORTS.rLongHistory = report({
   ],
 });
 
+// Boundary fixtures: existing records at 19 and 20 entries, respectively.
+for (const count of [19, 20]) {
+  REPORTS[`rHistory${count}`] = report({
+    status: 'assigned', assignedEmployeeId: 'empRoads',
+    assignedEmployeeName: 'Emp Roads',
+    history: [
+      entry('submitted', 'citizen1'),
+      ...Array.from({ length: count - 1 }, (_, i) =>
+        ({ ...entry('assigned', 'officerRoads'), note: `Assignment ${i + 1}` })),
+    ],
+  });
+}
+
 const ROUTING = {
   ruleActive: { locality: 'Model Town', category: 'Pothole', department: SAN, priority: 'High', active: true, createdAt: now() },
   ruleInactive: { locality: 'Model Town', category: 'Pothole', department: SAN, priority: 'High', active: false, createdAt: now() },
@@ -428,6 +441,11 @@ allow('employee update report with 12-entry history', (db) =>
 deny('employee forge deep history prefix (entry 10)', (db) =>
   transition(db.empRoads, 'rLongHistory', 'in_progress', 'empRoads', {},
     (h) => h.map((e, i) => (i === 10 ? { ...e, by: 'Forged' } : e))));
+
+allow('history cap permits 19 to 20 entries', (db) =>
+  transition(db.empRoads, 'rHistory19', 'in_progress', 'empRoads'));
+deny('history cap rejects 20 to 21 entries', (db) =>
+  transition(db.empRoads, 'rHistory20', 'in_progress', 'empRoads'));
 
 let passed = 0;
 const failures = [];
