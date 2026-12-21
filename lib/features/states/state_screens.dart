@@ -429,14 +429,8 @@ class DashcamWaitingGpsScreen extends StatelessWidget {
         icon: Icons.location_searching_outlined,
       ),
       primaryLabel: 'Start detection',
-      // Disabled until a GPS fix arrives, as in the wireframe.
+      // Disabled until a GPS fix arrives.
       onPrimary: null,
-      secondaryLabel: 'Simulate GPS fix',
-      onSecondary: () {
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute<void>(builder: (_) => const DashcamReadyScreen()),
-        );
-      },
     );
   }
 }
@@ -522,8 +516,6 @@ class _DashcamSetupState extends StatelessWidget {
     required this.onPrimary,
     this.cameraSubtitle = 'Ready',
     this.primaryIcon,
-    this.secondaryLabel,
-    this.onSecondary,
   });
 
   final String title;
@@ -533,8 +525,6 @@ class _DashcamSetupState extends StatelessWidget {
   final String primaryLabel;
   final VoidCallback? onPrimary;
   final IconData? primaryIcon;
-  final String? secondaryLabel;
-  final VoidCallback? onSecondary;
 
   @override
   Widget build(BuildContext context) {
@@ -593,10 +583,6 @@ class _DashcamSetupState extends StatelessWidget {
               icon: primaryIcon,
               onPressed: onPrimary,
             ),
-            if (secondaryLabel != null) ...[
-              const SizedBox(height: 12),
-              SecondaryButton(label: secondaryLabel!, onPressed: onSecondary),
-            ],
           ],
         ),
       ),

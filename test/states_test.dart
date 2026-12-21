@@ -42,37 +42,16 @@ void main() {
     expect(find.text('Open Android settings'), findsOneWidget);
   });
 
-  testWidgets('dashcam ready previews waiting, offline, live offline, error', (
+  testWidgets('dashcam preview has no state chips or simulate action', (
     tester,
   ) async {
     await tester.pumpWidget(wrap(const DashcamReadyScreen()));
-    for (final (chip, title) in [
-      ('Waiting for GPS', 'Waiting for GPS'),
-      ('Offline ready', "You're offline"),
-      ('Camera error', 'Dashcam unavailable'),
-      // Last: ending the live session lands on the summary, not back here.
-      ('Live offline', 'Detection not yet available'),
-    ]) {
-      await tester.scrollUntilVisible(
-        find.text(chip),
-        200,
-        scrollable: find.byType(Scrollable).last,
-      );
-      await tester.tap(find.text(chip));
-      await tester.pumpAndSettle();
-      expect(find.text(title), findsOneWidget, reason: chip);
-      if (chip == 'Live offline') {
-        await tester.scrollUntilVisible(
-          find.text('End session'),
-          200,
-          scrollable: find.byType(Scrollable).last,
-        );
-        await tester.tap(find.text('End session'));
-      } else {
-        await tester.tap(find.byIcon(Icons.arrow_back));
-      }
-      await tester.pumpAndSettle();
-    }
+    expect(find.text('Preview other states'), findsNothing);
+    expect(find.text('Waiting for GPS'), findsNothing);
+    expect(find.text('Simulate GPS fix'), findsNothing);
+    expect(find.text('Start session (not yet available)'), findsOneWidget);
+    await tester.pumpWidget(wrap(const DashcamWaitingGpsScreen()));
+    expect(find.text('Simulate GPS fix'), findsNothing);
   });
 
   testWidgets('offline ready starts live offline session', (tester) async {

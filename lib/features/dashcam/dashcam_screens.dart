@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../../widgets/fixly_widgets.dart';
 import '../camera/camera_page.dart';
-import '../states/state_screens.dart';
 
 /// Dashcam preview: automatic detection is not yet available, so
 /// this screen only shows the camera preview (when [liveCamera])
@@ -47,38 +46,6 @@ class DashcamReadyScreen extends StatelessWidget {
               label: 'Start session (not yet available)',
               icon: Icons.play_arrow,
               onPressed: null,
-            ),
-            const SizedBox(height: 28),
-            const Text(
-              'Preview other states',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w800,
-                color: FixlyColors.ink,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                const _StateChip(
-                  label: 'Waiting for GPS',
-                  screen: DashcamWaitingGpsScreen(),
-                ),
-                _StateChip(
-                  label: 'Offline ready',
-                  screen: DashcamOfflineReadyScreen(liveCamera: liveCamera),
-                ),
-                _StateChip(
-                  label: 'Live offline',
-                  screen: DashcamLiveOfflineScreen(liveCamera: liveCamera),
-                ),
-                const _StateChip(
-                  label: 'Camera error',
-                  screen: DashcamErrorScreen(),
-                ),
-              ],
             ),
           ],
         ),
@@ -193,32 +160,6 @@ class DashcamSummaryScreen extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-/// Tappable chip on the ready screen that previews another dashcam state.
-class _StateChip extends StatelessWidget {
-  const _StateChip({required this.label, required this.screen});
-
-  final String label;
-  final Widget screen;
-
-  @override
-  Widget build(BuildContext context) {
-    return ActionChip(
-      label: Text(label),
-      backgroundColor: Colors.white,
-      side: const BorderSide(color: FixlyColors.line),
-      labelStyle: const TextStyle(
-        fontWeight: FontWeight.w700,
-        color: FixlyColors.green,
-      ),
-      onPressed: () {
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute<void>(builder: (_) => screen));
-      },
     );
   }
 }
