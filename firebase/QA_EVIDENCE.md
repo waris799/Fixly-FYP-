@@ -77,3 +77,25 @@ Functional (2):
   owner approval, and rollback plan per `MIGRATION_PLAN.md`.
 - Merge to main and live-rules publish remain on hold pending
   fresh review.
+
+## Rerun at binary-goldens head `bfe4950` (2026-12-21)
+
+Branch head verified via GitHub: `bfe495026b699a68589455b7ef292d04fd933a06`
+("QA: store screenshot goldens as binary PNGs", mahad490). All 18
+`test/goldens/*.png` are binary PNG blobs (e.g. `01-splash.png`
+24,292 bytes, PNG 412x915), no longer base64 text.
+
+Method: a fresh clone at `bfe4950` was content-compared against the
+local union tree — all 18 goldens byte-identical (sha256), and the
+only tree differences were generated/ignored files plus
+`firebase/RECONCILIATION.md` (docs). Executing the freshly cloned
+tree was blocked by an execution-risk check, so analyze/test ran on
+the content-identical local tree.
+
+Raw summaries:
+- `flutter analyze`: exit 0, `No issues found! (ran in 8.2s)`
+- `flutter test`: exit 0, `00:33 +99: All tests passed!`
+  → **99 passed / 0 failed**
+
+GitHub Actions still has no runs for this branch; CI unverified.
+Main and live Firebase rules untouched; merge/publish on hold.
