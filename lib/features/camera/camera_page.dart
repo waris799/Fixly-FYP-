@@ -8,7 +8,6 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../core/theme.dart';
 import '../../models/capture.dart';
 import '../../services/detection_service.dart';
-import '../../services/report_service.dart';
 import '../../widgets/fixly_widgets.dart';
 
 export '../../models/capture.dart' show CaptureSource, CapturedImage;
@@ -441,8 +440,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   /// Throttled live inference on preview frames (at most one run
   /// per 1 s, single-flight). The camera plugin cannot stream
   /// frames and record video at the same time on Android, so live
-  /// detection pauses while dashcam recording; the last real
-  /// detections stay on screen and photo capture always runs a
+  /// detection pauses while dashcam recording; stale boxes are
+  /// cleared (never shown as live) and photo capture always runs a
   /// fresh inference on the captured image.
   Future<void> _startLiveDetection(CameraController camera) async {
     if (_streaming || camera.value.isRecordingVideo) return;
@@ -507,10 +506,12 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     );
   }
 
-  String? get _suggestedCategory {
-    if (_detectedObjects.isEmpty) return null;
-    final label = _detectedObjects.first.label;
-    return reportCategories.contains(label) ? label : null;
+  void _clearDetections() {
+    if (!mounted) return;
+    setState(() {
+      _detectedObjects = [];
+      _lastLatencyMs = null;
+    });
   }
 
   Future<void> _startRecording() async {
@@ -521,6 +522,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       return;
     }
     await _stopLiveDetection();
+    _clearDetections();
     try {
       await camera.startVideoRecording();
       if (mounted) setState(() => _isRecording = true);
@@ -538,18 +540,22 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     if (camera == null || !camera.value.isRecordingVideo) return;
     setState(() => _taking = true);
     try {
-      final file = await camera.stopVideoRecording();
+      final video = await camera.stopVideoRecording();
       if (!mounted) return;
       setState(() => _isRecording = false);
-      widget.onCaptured(
-        CapturedImage(
-          File(file.path),
-          CaptureSource.dashcam,
-          category: _suggestedCategory,
-          detectionLatencyMs: _lastLatencyMs,
-          detectionAvailable: _detectionAvailable,
-        ),
+      // Video is not photo evidence: discard it and capture a fresh
+      // still, then run real detection on that still. No category
+      // is carried over from stale pre-recording boxes.
+      try {
+        await File(video.path).delete();
+      } catch (_) {}
+      final photo = await camera.takePicture();
+      final capture = await _withDetection(
+        File(photo.path),
+        CaptureSource.dashcam,
       );
+      if (!mounted) return;
+      widget.onCaptured(capture);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -567,6 +573,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       await _stopRecording();
     }
     if (!mounted) return;
+    _clearDetections();
     setState(() => _isDashcamMode = videoMode);
     if (videoMode) {
       await _startRecording();
@@ -580,6 +587,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       final camera = _controller;
       _controller = null;
       _isRecording = false;
+      _detectedObjects = [];
+      _streaming = false;
       camera?.dispose();
     } else if (state == AppLifecycleState.resumed) {
       _startCamera();
@@ -635,7 +644,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    _detection.dispose();
+    // Shared DetectionService is process-wide: do not dispose here.
     WidgetsBinding.instance.removeObserver(this);
     _controller?.dispose();
     super.dispose();
@@ -818,7 +827,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: const Text(
-                              'Auto Detection',
+                              'Detection paused',
                               style: TextStyle(
                                 color: FixlyColors.dark,
                                 fontWeight: FontWeight.bold,
@@ -842,8 +851,10 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  _detectionAvailable
-                      ? 'AI detection on'
+                  _isRecording
+                      ? 'Recording · detection paused'
+                      : _detectionAvailable
+                      ? 'AI detection on (${_detection.backend})'
                             '${_lastLatencyMs == null ? '' : ' · ${_lastLatencyMs}ms'}'
                       : 'AI model unavailable — category can be '
                             'selected manually',

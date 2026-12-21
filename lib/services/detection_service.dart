@@ -1,3 +1,4 @@
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show Rect;
@@ -253,11 +254,16 @@ class DetectionService {
   static const int inputSize = 640;
 
   Interpreter? _interpreter;
+  Delegate? _delegate;
   Future<bool>? _loading;
   String? _loadError;
+  String _backend = 'unavailable';
 
   bool get isLoaded => _interpreter != null;
   String? get loadError => _loadError;
+
+  /// Backend actually in use: gpu / nnapi / xnnpack / cpu.
+  String get backend => _backend;
 
   /// Loads the interpreter once. Returns false (with [loadError]
   /// set) when the asset is missing or invalid — callers must not
@@ -269,33 +275,101 @@ class DetectionService {
 
   Future<bool> _load() async {
     try {
-      // Fail fast with a clear message if the asset was not bundled.
       await rootBundle.load(modelAsset);
-      _interpreter = await Interpreter.fromAsset(
-        modelAsset,
-        options: InterpreterOptions()..threads = 4,
-      );
-      final inputShape = _interpreter!.getInputTensor(0).shape;
-      if (inputShape.toString() != '[1, 3, 640, 640]') {
-        _loadError = 'Unexpected model input shape: $inputShape';
-        _interpreter?.close();
-        _interpreter = null;
-        return false;
-      }
-      _loadError = null;
-      return true;
     } catch (e) {
-      _interpreter = null;
       _loadError = 'Detection model unavailable: $e';
-      return false;
-    } finally {
       _loading = null;
+      return false;
     }
+    // GPU first (any phone GPU), then NNAPI/XNNPack, then CPU.
+    // Each attempt is warmup-validated: a delegate that loads but
+    // fails to run falls through instead of breaking detection.
+    final attempts =
+        <(String, InterpreterOptions Function(), Delegate? Function())>[
+          if (Platform.isAndroid)
+            (
+              'gpu',
+              () => InterpreterOptions()..threads = 4,
+              () => GpuDelegateV2(
+                options: GpuDelegateOptionsV2(isPrecisionLossAllowed: true),
+              ),
+            ),
+          if (Platform.isIOS)
+            (
+              'gpu',
+              () => InterpreterOptions()..threads = 4,
+              () => GpuDelegate(
+                options: GpuDelegateOptions(allowPrecisionLoss: true),
+              ),
+            ),
+          if (Platform.isAndroid)
+            (
+              'nnapi',
+              () => InterpreterOptions()
+                ..threads = 4
+                ..useNnApiForAndroid = true,
+              () => null,
+            ),
+          (
+            'xnnpack',
+            () => InterpreterOptions()..threads = 4,
+            () =>
+                XNNPackDelegate(options: XNNPackDelegateOptions(numThreads: 4)),
+          ),
+          ('cpu', () => InterpreterOptions()..threads = 4, () => null),
+        ];
+    Object? lastError;
+    for (final (name, makeOptions, makeDelegate) in attempts) {
+      Delegate? delegate;
+      Interpreter? interpreter;
+      try {
+        delegate = makeDelegate();
+        final options = makeOptions();
+        if (delegate != null) options.addDelegate(delegate);
+        interpreter = await Interpreter.fromAsset(modelAsset, options: options);
+        final inputShape = interpreter.getInputTensor(0).shape;
+        if (inputShape.toString() != '[1, 3, 640, 640]') {
+          throw StateError('Unexpected model input shape: $inputShape');
+        }
+        // Warmup: zero frame must run and produce finite output.
+        final outputShape = interpreter.getOutputTensor(0).shape;
+        final output = Float32List(outputShape.reduce((a, b) => a * b));
+        interpreter.run(
+          Float32List(3 * inputSize * inputSize).buffer,
+          output.buffer,
+        );
+        if (!output.any((v) => v.isFinite && v != 0)) {
+          throw StateError('Warmup produced no finite output');
+        }
+        _interpreter = interpreter;
+        _delegate = delegate;
+        _backend = name;
+        _loadError = null;
+        _loading = null;
+        return true;
+      } catch (e) {
+        lastError = e;
+        interpreter?.close();
+        try {
+          delegate?.delete();
+        } catch (_) {}
+      }
+    }
+    _interpreter = null;
+    _backend = 'unavailable';
+    _loadError = 'Detection model unavailable: $lastError';
+    _loading = null;
+    return false;
   }
 
   void dispose() {
     _interpreter?.close();
     _interpreter = null;
+    try {
+      _delegate?.delete();
+    } catch (_) {}
+    _delegate = null;
+    _backend = 'unavailable';
   }
 
   /// Runs detection on encoded photo bytes (JPEG/PNG from camera or
