@@ -1,0 +1,1 @@
+{"description":"Locality metadata rules emulator tests.","devDependencies":{"@firebase/rules-unit-testing":"6.0.0","firebase":"13.5.1","firebase-tools":"13.35.1"},"name":"fixly-locality-rules-tests","private":true,"scripts":{"test":"node locality.test.mjs"},"type":"module"}

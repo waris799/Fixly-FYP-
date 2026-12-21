@@ -152,6 +152,36 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // Locality metadata internal consistency. localityVerified is a
+    // client-side routing-eligibility signal only, never authoritative
+    // anti-geospoofing: clients can spoof these fields. Rules only
+    // reject contradictory/malformed claims.
+    function validLocalityMetadata(data) {
+      let verified = data.get('localityVerified', false);
+      let source = data.get('localitySource', 'citizen-text');
+      let flags = data.get('gpsFlags', []);
+      return verified is bool
+        && source in ['gps-reverse-geocode', 'citizen-text',
+                      'gallery-manual']
+        && flags is list
+        && flags.size() <= 4
+        && flags.hasOnly(['mock-location', 'stale-gps',
+                          'poor-accuracy', 'no-gps'])
+        // gps-reverse-geocode source is claimed only when verified.
+        && (source != 'gps-reverse-geocode' || verified == true)
+        && (verified == false || (
+             source == 'gps-reverse-geocode'
+             && data.get('latitude', null) is number
+             && data.get('longitude', null) is number
+             && data.get('gpsAccuracyM', null) is number
+             && data.get('gpsAccuracyM', 999) >= 0
+             && data.get('gpsAccuracyM', 999) <= 100
+             && data.get('gpsCapturedAt', null) is timestamp
+             && isPlausibleTimestamp(data.gpsCapturedAt)
+             && data.get('gpsMocked', false) == false
+             && flags.size() == 0));
+    }
+
     function validNewReport(data) {
       return data.keys().hasOnly([
           'citizenId', 'citizenName', 'category', 'department',
@@ -193,14 +223,7 @@ service cloud.firestore {
         && (data.get('gpsCapturedAt', null) == null
             || isPlausibleTimestamp(data.gpsCapturedAt))
         && data.get('gpsMocked', false) is bool
-        && data.get('localityVerified', false) is bool
-        // Verified locality cannot be claimed with mocked GPS.
-        && !(data.get('localityVerified', false) == true
-            && data.get('gpsMocked', false) == true)
-        && data.get('localitySource', 'citizen-text') in
-            ['gps-reverse-geocode', 'citizen-text', 'gallery-manual']
-        && data.get('gpsFlags', []) is list
-        && data.get('gpsFlags', []).size() <= 4
+        && validLocalityMetadata(data)
         && (data.get('photoHash', null) == null
             || (data.photoHash is string
                 && data.photoHash.matches('^[0-9a-f]{64}$')))

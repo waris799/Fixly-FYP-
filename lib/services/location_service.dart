@@ -31,7 +31,9 @@ class GeoFix {
 
   bool get poorAccuracy => accuracyM == null || accuracyM! > 100;
 
-  /// Trusted for routing: fresh, accurate, not mocked, geocoded.
+  /// Client-side routing-eligibility signal only: fresh, accurate,
+  /// not mocked, geocoded. NOT authoritative anti-geospoofing —
+  /// a modified client can spoof every field behind this flag.
   bool verifiedAt(DateTime now) =>
       !isMocked &&
       !isStaleAt(now) &&
@@ -68,9 +70,14 @@ abstract class LocationService {
 class GeolocatorLocationService implements LocationService {
   const GeolocatorLocationService({
     this.timeLimit = const Duration(seconds: 8),
+    this.geocodeTimeLimit = const Duration(seconds: 5),
   });
 
   final Duration timeLimit;
+
+  /// Bounded reverse-geocode wait: a stalled geocoder must not hold
+  /// submission; on timeout locality falls back to citizen text.
+  final Duration geocodeTimeLimit;
 
   @override
   Future<GeoFix?> currentFix() async {
@@ -92,10 +99,9 @@ class GeolocatorLocationService implements LocationService {
       );
       String? reverseLocality;
       try {
-        final marks = await geo.placemarkFromCoordinates(
-          position.latitude,
-          position.longitude,
-        );
+        final marks = await geo
+            .placemarkFromCoordinates(position.latitude, position.longitude)
+            .timeout(geocodeTimeLimit);
         if (marks.isNotEmpty) {
           final m = marks.first;
           final parts = [m.subLocality, m.locality]
