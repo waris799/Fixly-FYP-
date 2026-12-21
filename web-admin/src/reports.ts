@@ -70,6 +70,11 @@ export interface LiveReport {
   description: string;
   source: string;
   status: ReportStatus | string;
+  /**
+   * Parsed for forward compatibility only: the rules pin severity
+   * null at create and exclude it from updates, so no writer can set
+   * it yet and the UI must not display it as if it were live data.
+   */
   severity: number | string | null;
   assignedEmployeeId: string | null;
   assignedEmployeeName: string | null;
@@ -77,6 +82,12 @@ export interface LiveReport {
   updatedAt: Date | null;
   history: ReportHistoryEntry[];
   photoUrl: string | null;
+  /**
+   * SHA-256 of the report photo recorded at create. Photo storage is
+   * not connected yet (rules pin photoUrl null), so the image itself
+   * cannot be shown — the hash is displayed honestly instead.
+   */
+  photoHash: string | null;
   /**
    * Duplicate reports absorbed into this one by deduplication.
    * The mobile app does not write this yet (dedup is a later chunk),
@@ -175,6 +186,7 @@ export function parseReport(id: string, data: Record<string, unknown>): LiveRepo
     updatedAt: toDate(data.updatedAt),
     history: parseHistory(data.history),
     photoUrl: asNullableString(data.photoUrl),
+    photoHash: asNullableString(data.photoHash),
     mergedCount: typeof data.mergedCount === 'number' && data.mergedCount > 0
       ? Math.floor(data.mergedCount)
       : 0,

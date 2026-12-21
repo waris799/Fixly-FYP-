@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import type { Navigate } from '../data';
 import type { UserProfile } from '../firebase';
 import {
-  REPORT_STATUSES, assignReport, formatReceived, formatSeverity, formatSource,
+  REPORT_STATUSES, assignReport, formatReceived, formatSource,
   friendlyReportError, needsAssignment, rejectReport, shortReportId,
   statusLabel, useDepartmentEmployees, useDepartmentReports, useReport,
   verifyReport,
@@ -43,7 +43,6 @@ function reportColumns() {
     { header: 'Locality', render: (r: LiveReport) => r.locality || '—' },
     { header: 'Source', render: (r: LiveReport) => formatSource(r.source) },
     { header: 'Received', render: (r: LiveReport) => formatReceived(r.createdAt) },
-    { header: 'Severity', render: (r: LiveReport) => formatSeverity(r.severity) },
     { header: 'Status', render: (r: LiveReport) => <StatusPill status={statusLabel(r.status)} /> },
   ];
 }
@@ -107,8 +106,10 @@ function Evidence({ report, repaired = false }: { report: LiveReport; repaired?:
     <EvidencePhoto
       repaired={repaired}
       label={repaired
-        ? 'No repair photo attached yet'
-        : `No photo attached yet · ${formatSource(report.source)} report`}
+        ? 'No repair photo uploaded yet — photo storage is not connected'
+        : report.photoHash
+          ? `Photo hash recorded · image not uploaded yet · ${formatSource(report.source)} report`
+          : `No photo attached yet · ${formatSource(report.source)} report`}
     />
   );
 }
@@ -131,16 +132,12 @@ function HistoryTable({ report }: { report: LiveReport }) {
 
 /** Open (not verified) reports grouped by locality, largest group first. */
 function hotspots(reports: LiveReport[]) {
-  const groups = new Map<string, { locality: string; count: number; highest: number | null }>();
+  const groups = new Map<string, { locality: string; count: number }>();
   for (const report of reports) {
     if (report.status === 'verified') continue;
     const locality = report.locality || 'Unknown locality';
-    const group = groups.get(locality) ?? { locality, count: 0, highest: null };
+    const group = groups.get(locality) ?? { locality, count: 0 };
     group.count += 1;
-    if (typeof report.severity === 'number') {
-      group.highest = group.highest === null
-        ? report.severity : Math.max(group.highest, report.severity);
-    }
     groups.set(locality, group);
   }
   return [...groups.values()].sort((a, b) => b.count - a.count);
@@ -328,7 +325,11 @@ export function ReportDetails({ navigate, profile, id }: PageProps & { id?: stri
         <Panel title="Report facts">
           <Facts rows={[
             ['Status', <StatusPill status={statusLabel(report.status)} />],
-            ['Severity', formatSeverity(report.severity)],
+            ['Photo', report.photoUrl
+              ? 'Attached'
+              : report.photoHash
+                ? 'Hash recorded · image not uploaded yet'
+                : 'No photo attached'],
             ['Department', report.department || '—'],
             ['Locality', report.locality || '—'],
             ['Source', formatSource(report.source)],
@@ -531,7 +532,6 @@ export function MaintenanceMap({ navigate, profile }: PageProps) {
             columns={[
               { header: 'Locality', render: (g) => <strong>{g.locality}</strong> },
               { header: 'Open reports', render: (g) => g.count },
-              { header: 'Highest severity', render: (g) => formatSeverity(g.highest) },
             ]}
             rows={groups} />
         )}
@@ -680,7 +680,7 @@ export function VerifyRepair({ navigate, profile, id }: PageProps & { id?: strin
       <Panel title="Decision">
         <Facts rows={[
           ['Status', <StatusPill status={statusLabel(report.status)} />],
-          ['Severity', formatSeverity(report.severity)],
+          ['Repair photo', 'Not uploaded yet — photo storage is not connected'],
           ['Locality', report.locality || '—'],
           ['Assigned to', report.assignedEmployeeName || 'Not yet assigned'],
           ['Received', formatReceived(report.createdAt)],

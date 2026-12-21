@@ -8,8 +8,8 @@ import {
 } from '../staff';
 import type { StaffRecord, StaffRole } from '../staff';
 import {
-  escalateReport, escalationTarget, shortReportId, statusLabel,
-  useAllReports, useReport,
+  escalateReport, escalationTarget, formatReceived, shortReportId,
+  statusLabel, useAllReports, useReport,
 } from '../reports';
 import type { LiveReport } from '../reports';
 import {
@@ -138,9 +138,10 @@ export function AdminOverview({ navigate }: { navigate: Navigate }) {
   // Live overview metrics, computed from every report (admins may read
   // them all). Definitions:
   // - Open complaints: not yet citizen-verified.
-  // - AI reviews pending: status 'submitted' — received but not yet
-  //   assigned/reviewed. There is no aiReview field in the model yet;
-  //   when the AI review chunk lands, count from that field instead.
+  // - Awaiting assignment: status 'submitted' — received but not yet
+  //   assigned to a field employee. This is NOT an AI-review count:
+  //   AI review is not connected (see AiReviewQueue), so the metric
+  //   must not claim these reports are waiting on AI.
   // - Automatic merges: duplicates absorbed (mergedCount). Dedup does
   //   not write mergedCount yet, so this is honestly 0 until it does.
   // - Escalated complaints: status 'reopened' (citizen/officer sent the
@@ -148,7 +149,7 @@ export function AdminOverview({ navigate }: { navigate: Navigate }) {
   const reports = allReports ?? [];
   const loading = !allReports && !reportsError;
   const count = (value: number) => (loading ? '…' : value);
-  const aiReviewsPending = reports.filter((r) => r.status === 'submitted').length;
+  const awaitingAssignment = reports.filter((r) => r.status === 'submitted').length;
   const automaticMerges = reports.reduce((sum, r) => sum + r.mergedCount, 0);
   const escalated = reports.filter((r) => r.status === 'reopened').length;
   const adminMetrics = [
@@ -158,12 +159,12 @@ export function AdminOverview({ navigate }: { navigate: Navigate }) {
       note: `Across ${departmentNames.length} departments`,
       strong: true,
     },
-    { label: 'AI reviews pending', value: count(aiReviewsPending), note: 'Submitted, awaiting review' },
+    { label: 'Awaiting assignment', value: count(awaitingAssignment), note: 'Submitted, not yet assigned' },
     { label: 'Automatic merges', value: count(automaticMerges), note: 'Duplicates absorbed by dedup' },
     { label: 'Escalations', value: count(escalated), note: 'Reopened after repair' },
   ];
   const activity = [
-    { icon: 'bolt', title: 'AI reviews pending', note: 'Submitted, awaiting review', count: count(aiReviewsPending), page: 'ai-review' },
+    { icon: 'bolt', title: 'Awaiting assignment', note: 'Submitted, not yet assigned', count: count(awaitingAssignment), page: 'complaints' },
     { icon: 'copy', title: 'Automatic merges', note: 'Duplicates absorbed by dedup', count: count(automaticMerges), page: 'merges' },
     { icon: 'alert', title: 'Escalated complaints', note: 'Reopened after repair', count: count(escalated), page: 'complaints' },
   ];
@@ -829,6 +830,8 @@ export function LocalityRouting() {
 
 export function AiReviewQueue({ navigate }: { navigate: Navigate }) {
   void navigate;
+  const { data: allReports } = useAllReports();
+  const submitted = (allReports ?? []).filter((r) => r.status === 'submitted').length;
   return (
     <>
       <PageHeader title="AI review"
@@ -837,6 +840,10 @@ export function AiReviewQueue({ navigate }: { navigate: Navigate }) {
         <p className="empty-state">
           No observations to review. AI review is not connected yet, so
           nothing is waiting here.
+          {allReports && submitted > 0 && (
+            <> {submitted} submitted report{submitted === 1 ? ' is' : 's are'} awaiting
+            assignment to a field employee — that is officer work, not AI review.</>
+          )}
         </p>
       </Panel>
     </>
@@ -1185,9 +1192,17 @@ export function Analytics() {
           {reportsError && <p className="notice-error" role="alert">{reportsError}</p>}
           {!allReports && !reportsError && <p className="muted">Loading live reports…</p>}
           {allReports && (() => {
-            // Live open counts (status != verified) per real department;
+            // Live open counts (status != verified) per department,
+            // including any department name on a report that is not in
+            // DEPARTMENTS (routing typos must surface, not vanish);
             // bar width is relative to the busiest department.
-            const openByDepartment = DEPARTMENTS.map((name) => ({
+            const analyticsDepartments = [
+              ...DEPARTMENTS,
+              ...[...new Set(allReports.map((r) => r.department).filter(Boolean))]
+                .filter((name) => !(DEPARTMENTS as readonly string[]).includes(name))
+                .sort(),
+            ];
+            const openByDepartment = analyticsDepartments.map((name) => ({
               name,
               open: allReports.filter(
                 (r) => r.department === name && r.status !== 'verified',
@@ -1215,15 +1230,49 @@ export function Analytics() {
 }
 
 export function AuditLog() {
+  const { data: allReports, error } = useAllReports();
+  // Derived audit trail: every report history entry already records
+  // status, time, actor name and byUid pinned from the auth session,
+  // so the audit log is an honest flattening of that live history —
+  // not a separate (unconnected) logging system.
+  const entries = (allReports ?? [])
+    .flatMap((report) => report.history.map((h, index) => ({
+      key: `${report.id}-${index}`,
+      report,
+      ...h,
+    })))
+    .sort((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0))
+    .slice(0, 100);
   return (
     <>
       <PageHeader title="Audit log"
-        subtitle="Automated and manual actions will be recorded here." />
+        subtitle="Every recorded report action, newest first — derived live from report history." />
       <Panel title="Recent activity">
-        <p className="empty-state">
-          No audit entries yet. Audit logging is not connected yet, so
-          there is no activity to show.
-        </p>
+        {error && <p className="notice-error" role="alert">{error}</p>}
+        {!allReports && !error && <p className="muted">Loading live reports…</p>}
+        {allReports && entries.length === 0 && (
+          <p className="empty-state">
+            No audit entries yet. Report actions will appear here as
+            officers and citizens record them.
+          </p>
+        )}
+        {entries.length > 0 && (
+          <DataTable
+            columns={[
+              { header: 'When', render: (e) => formatReceived(e.at) },
+              {
+                header: 'Report',
+                render: (e) => (
+                  <strong>{shortReportId(e.report.id)} · {e.report.category || 'Report'}</strong>
+                ),
+              },
+              { header: 'Status', render: (e) => <StatusPill status={statusLabel(e.status)} /> },
+              { header: 'By', render: (e) => e.by || '—' },
+              { header: 'Note', render: (e) => e.note || '—' },
+            ]}
+            rows={entries}
+            footer={`Latest ${entries.length} recorded actions across all reports`} />
+        )}
       </Panel>
     </>
   );
