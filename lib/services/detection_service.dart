@@ -77,19 +77,29 @@ class DetectionResult {
 const List<String> detectionLabels = ['pothole', 'garbage', 'sewage'];
 const List<String> detectionCategories = ['Pothole', 'Garbage', 'Sewage leak'];
 
+/// Per-class confidence thresholds, tuned from iQOO field evidence
+/// (2026-12-21): sewage false-positived on a manhole at 59% and on
+/// plain road at 75% is only partly fixable by threshold, while
+/// pothole/garbage were missed, so their bar is lowered and sewage
+/// raised. A candidate is labelled by its highest-scoring class
+/// that clears that class's own threshold, so a 0.59 sewage /
+/// 0.40 pothole box surfaces as pothole instead of vanishing.
+const List<double> detectionThresholds = [0.35, 0.35, 0.70];
+
 /// Parses raw YOLOv8 output into detections.
 ///
 /// [output] is the flattened tensor. Expected shape [1, 7, 8400]
 /// (channel-major: 7 rows of 8400), but [1, 8400, 7] is detected
 /// from [shape] and handled too. Coordinates are normalized
 /// cx/cy/w/h relative to the letterboxed 640 input; [letterbox]
-/// maps them back to source-image coordinates. Boxes below
-/// [confidenceThreshold] are dropped and non-maximum suppression
-/// removes duplicates with IoU above [iouThreshold].
+/// maps them back to source-image coordinates. Boxes whose best
+/// class clears no per-class threshold in [thresholds] are dropped
+/// and class-agnostic non-maximum suppression removes duplicates
+/// (any class) with IoU above [iouThreshold].
 List<Detection> parseYoloOutput(
   List<double> output, {
   required List<int> shape,
-  double confidenceThreshold = 0.45,
+  List<double> thresholds = detectionThresholds,
   double iouThreshold = 0.45,
   Letterbox? letterbox,
 }) {
@@ -121,12 +131,12 @@ List<Detection> parseYoloOutput(
     var bestScore = 0.0;
     for (var c = 0; c < detectionLabels.length; c++) {
       final score = value(4 + c, i);
-      if (score > bestScore) {
+      if (score > thresholds[c] && score > bestScore) {
         bestScore = score;
         bestClass = c;
       }
     }
-    if (bestClass < 0 || bestScore <= confidenceThreshold) continue;
+    if (bestClass < 0) continue;
 
     final cx = value(0, i);
     final cy = value(1, i);
@@ -157,7 +167,9 @@ List<Detection> parseYoloOutput(
   return nonMaxSuppression(raw, iouThreshold: iouThreshold);
 }
 
-/// Greedy per-class NMS, highest confidence first.
+/// Greedy class-agnostic NMS, highest confidence first: one box
+/// per physical object, so a hole cannot carry pothole and sewage
+/// labels at once.
 List<Detection> nonMaxSuppression(
   List<Detection> detections, {
   double iouThreshold = 0.45,
@@ -167,9 +179,7 @@ List<Detection> nonMaxSuppression(
   final kept = <Detection>[];
   for (final candidate in sorted) {
     final suppressed = kept.any(
-      (k) =>
-          k.classIndex == candidate.classIndex &&
-          rectIou(k.normalizedRect, candidate.normalizedRect) > iouThreshold,
+      (k) => rectIou(k.normalizedRect, candidate.normalizedRect) > iouThreshold,
     );
     if (!suppressed) kept.add(candidate);
   }
@@ -346,12 +356,11 @@ class DetectionService {
       final interpreter = _interpreter!;
       final outputTensor = interpreter.getOutputTensor(0);
       final shape = outputTensor.shape;
-      final output = List.filled(
-        shape.reduce((a, b) => a * b),
-        0.0,
-      ).reshape(shape);
-      interpreter.run(input, output);
-      final flat = _flatten(output);
+      final output = Float32List(shape.reduce((a, b) => a * b));
+      // ByteBuffers bypass tflite_flutter's per-element list
+      // conversion, a large share of the ~900 ms field latency.
+      interpreter.run(input, output.buffer);
+      final flat = output;
       final detections = parseYoloOutput(
         flat,
         shape: shape,
@@ -372,10 +381,7 @@ class DetectionService {
   /// Letterbox-resize to 640x640 (grey 114 padding, as in YOLO
   /// training) and normalize to float32 NCHW [1,3,640,640] 0..1:
   /// channel-planar R plane, then G, then B (artifact-verified).
-  List<List<List<List<double>>>> _preprocess(
-    img.Image source,
-    Letterbox letterbox,
-  ) {
+  ByteBuffer _preprocess(img.Image source, Letterbox letterbox) {
     final resizedW = (source.width * letterbox.scale).round();
     final resizedH = (source.height * letterbox.scale).round();
     final resized = img.copyResize(
@@ -384,50 +390,33 @@ class DetectionService {
       height: resizedH,
       interpolation: img.Interpolation.linear,
     );
-    final canvas = img.Image(
-      width: inputSize,
-      height: inputSize,
-      numChannels: 3,
-    );
-    img.fill(canvas, color: img.ColorRgb8(114, 114, 114));
-    img.compositeImage(
-      canvas,
-      resized,
-      dstX: letterbox.padX.round(),
-      dstY: letterbox.padY.round(),
-    );
-    return [
-      List.generate(3, (c) {
-        return List.generate(inputSize, (y) {
-          return List.generate(inputSize, (x) {
-            final pixel = canvas.getPixel(x, y);
-            final value = c == 0 ? pixel.r : (c == 1 ? pixel.g : pixel.b);
-            return value / 255.0;
-          });
-        });
-      }),
-    ];
-  }
-
-  List<double> _flatten(Object? value) {
-    final out = <double>[];
-    void walk(Object? v) {
-      if (v is List) {
-        for (final e in v) {
-          walk(e);
-        }
-      } else if (v is num) {
-        out.add(v.toDouble());
+    final rgb = resized.getBytes(order: img.ChannelOrder.rgb);
+    final plane = inputSize * inputSize;
+    final input = Float32List(3 * plane)..fillRange(0, 3 * plane, 114 / 255.0);
+    final padX = letterbox.padX.round();
+    final padY = letterbox.padY.round();
+    for (var y = 0; y < resizedH; y++) {
+      final rowBase = (y + padY) * inputSize + padX;
+      var src = y * resizedW * 3;
+      for (var x = 0; x < resizedW; x++, src += 3) {
+        final dst = rowBase + x;
+        input[dst] = rgb[src] / 255.0;
+        input[plane + dst] = rgb[src + 1] / 255.0;
+        input[2 * plane + dst] = rgb[src + 2] / 255.0;
       }
     }
-
-    walk(value);
-    return out;
+    return input.buffer;
   }
 
   img.Image? _cameraImageToRgb(CameraImage frame) {
-    final width = frame.width;
-    final height = frame.height;
+    // Stride-sample big frames down to ~640 on the long side before
+    // YUV conversion; full-res conversion dominated live latency.
+    final step = math.max(
+      1,
+      (math.max(frame.width, frame.height) / inputSize).ceil(),
+    );
+    final width = (frame.width / step).ceil();
+    final height = (frame.height / step).ceil();
     final image = img.Image(width: width, height: height, numChannels: 3);
     if (frame.planes.length == 1) {
       // BGRA8888 (iOS).
@@ -435,7 +424,7 @@ class DetectionService {
       final rowStride = frame.planes[0].bytesPerRow;
       for (var y = 0; y < height; y++) {
         for (var x = 0; x < width; x++) {
-          final i = y * rowStride + x * 4;
+          final i = y * step * rowStride + x * step * 4;
           if (i + 2 >= bytes.length) continue;
           image.setPixelRgb(x, y, bytes[i + 2], bytes[i + 1], bytes[i]);
         }
@@ -451,8 +440,10 @@ class DetectionService {
       final uvPixelStride = uPlane.bytesPerPixel ?? 1;
       for (var y = 0; y < height; y++) {
         for (var x = 0; x < width; x++) {
-          final yValue = yPlane.bytes[y * yPlane.bytesPerRow + x];
-          final uvIndex = (y ~/ 2) * uvRowStride + (x ~/ 2) * uvPixelStride;
+          final sx = x * step;
+          final sy = y * step;
+          final yValue = yPlane.bytes[sy * yPlane.bytesPerRow + sx];
+          final uvIndex = (sy ~/ 2) * uvRowStride + (sx ~/ 2) * uvPixelStride;
           final uValue = uPlane.bytes[uvIndex];
           final vValue = vPlane.bytes[uvIndex];
           final r = (yValue + 1.402 * (vValue - 128)).round().clamp(0, 255);

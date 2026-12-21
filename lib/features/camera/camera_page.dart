@@ -439,7 +439,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   );
 
   /// Throttled live inference on preview frames (at most one run
-  /// per 1.5 s, single-flight). The camera plugin cannot stream
+  /// per 1 s, single-flight). The camera plugin cannot stream
   /// frames and record video at the same time on Android, so live
   /// detection pauses while dashcam recording; the last real
   /// detections stay on screen and photo capture always runs a
@@ -451,7 +451,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         final now = DateTime.now();
         if (_detecting ||
             now.difference(_lastInference) <
-                const Duration(milliseconds: 1500)) {
+                const Duration(milliseconds: 1000)) {
           return;
         }
         _detecting = true;
@@ -743,9 +743,26 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                       )
                     : camera != null && camera.value.isInitialized
                     ? Center(
+                        // Portrait preview: sensor aspect is landscape,
+                        // so invert it. Overlay + reticle live inside
+                        // this same rect, otherwise boxes map onto the
+                        // full stack and spill below the preview strip
+                        // (iQOO field evidence 2026-12-21).
                         child: AspectRatio(
-                          aspectRatio: camera.value.aspectRatio,
-                          child: CameraPreview(camera),
+                          aspectRatio: 1 / camera.value.aspectRatio,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              CameraPreview(camera),
+                              CustomPaint(painter: TargetReticlePainter()),
+                              if (_detectedObjects.isNotEmpty)
+                                CustomPaint(
+                                  painter: ObjectDetectionPainter(
+                                    objects: _detectedObjects,
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                       )
                     : const Center(
@@ -754,21 +771,6 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                           style: TextStyle(color: Colors.white),
                         ),
                       ),
-
-                // Target reticle corner brackets overlay
-                Positioned.fill(
-                  child: CustomPaint(painter: TargetReticlePainter()),
-                ),
-
-                // Real on-device detection bounding-box overlay
-                if (_detectedObjects.isNotEmpty)
-                  Positioned.fill(
-                    child: CustomPaint(
-                      painter: ObjectDetectionPainter(
-                        objects: _detectedObjects,
-                      ),
-                    ),
-                  ),
 
                 // Live dashcam indicator badge
                 if (_isRecording)
