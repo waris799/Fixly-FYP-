@@ -53,3 +53,7 @@ app.*.map.json
 .env
 .env.*
 !.env.example
+
+# On-device model binary: fetched from the model-v1 release,
+# verified by SHA-256, never committed (see README).
+assets/models/*.tflite

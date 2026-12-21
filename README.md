@@ -38,6 +38,17 @@ and local emulators — is in [`firebase/README.md`](firebase/README.md)
 Prerequisites: Flutter stable SDK (Dart 3.4+), Android Studio with an
 emulator or a physical Android device.
 
+The on-device detection model is not committed to git. Download it
+from the `model-v1` GitHub release, rename it, and verify the hash
+before building (CI does exactly this):
+
+```bash
+mkdir -p assets/models
+curl -fL "https://github.com/waris799/Fixly-FYP-/releases/download/model-v1/best.tflite" \
+  -o assets/models/fixly_merged.tflite
+echo "196d73ebf9923e9a66ab45521314a35583f2a6ede0980a177a9e22f00ec9b284  assets/models/fixly_merged.tflite" | sha256sum -c -
+```
+
 ```bash
 flutter pub get
 flutter analyze

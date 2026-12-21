@@ -28,6 +28,9 @@ dependencies:
   cloud_firestore: ^7.1.0
   google_sign_in: ^7.0.0
   connectivity_plus: ^7.3.2
+  # On-device YOLOv8 merged model (pothole/garbage/sewage), T-23.
+  tflite_flutter: ^0.12.1
+  image: ^4.13.1
 
 dev_dependencies:
   flutter_test:
@@ -36,3 +39,7 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    # Downloaded from the model-v1 GitHub release (see README);
+    # the binary is gitignored and never committed.
+    - assets/models/fixly_merged.tflite
