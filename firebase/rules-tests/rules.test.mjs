@@ -103,18 +103,21 @@ REPORTS.rLongHistory = report({
   ],
 });
 
-// Boundary fixtures: existing records at 19 and 20 entries, respectively.
-for (const count of [19, 20]) {
-  REPORTS[`rHistory${count}`] = report({
-    status: 'assigned', assignedEmployeeId: 'empRoads',
-    assignedEmployeeName: 'Emp Roads',
-    history: [
-      entry('submitted', 'citizen1'),
-      ...Array.from({ length: count - 1 }, (_, i) =>
-        ({ ...entry('assigned', 'officerRoads'), note: `Assignment ${i + 1}` })),
-    ],
-  });
-}
+// At-cap histories: 19 -> 20 allowed, 20 -> 21 denied.
+const capHistory = (n) => [
+  entry('submitted', 'citizen1'),
+  ...Array.from({ length: n - 2 }, (_, i) =>
+    entry(i % 2 ? 'reopened' : 'assigned', 'officerRoads')),
+  entry('assigned', 'officerRoads'),
+];
+REPORTS.rHistory19 = report({
+  status: 'assigned', assignedEmployeeId: 'empRoads',
+  assignedEmployeeName: 'Emp Roads', history: capHistory(19),
+});
+REPORTS.rHistory20 = report({
+  status: 'assigned', assignedEmployeeId: 'empRoads',
+  assignedEmployeeName: 'Emp Roads', history: capHistory(20),
+});
 
 const ROUTING = {
   ruleActive: { locality: 'Model Town', category: 'Pothole', department: SAN, priority: 'High', active: true, createdAt: now() },
@@ -441,10 +444,9 @@ allow('employee update report with 12-entry history', (db) =>
 deny('employee forge deep history prefix (entry 10)', (db) =>
   transition(db.empRoads, 'rLongHistory', 'in_progress', 'empRoads', {},
     (h) => h.map((e, i) => (i === 10 ? { ...e, by: 'Forged' } : e))));
-
-allow('history cap permits 19 to 20 entries', (db) =>
+allow('employee append history 19 to cap 20', (db) =>
   transition(db.empRoads, 'rHistory19', 'in_progress', 'empRoads'));
-deny('history cap rejects 20 to 21 entries', (db) =>
+deny('employee append history at cap 20 to 21', (db) =>
   transition(db.empRoads, 'rHistory20', 'in_progress', 'empRoads'));
 
 let passed = 0;
