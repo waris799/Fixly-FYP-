@@ -1,4 +1,20 @@
+import 'dart:async';
 import 'dart:math' as math;
+
+/// Waits (bounded) for an inference/capture that was already in
+/// flight when the driver pressed Stop, so its held draft is
+/// recorded before the summary stack is shown. A timeout or error
+/// never blocks ending the session; the draft, if held, stays
+/// sendable from My Reports and never auto-sends.
+Future<void> settleInFlightCapture(
+  Future<void>? inFlight, {
+  Duration timeout = const Duration(seconds: 8),
+}) async {
+  if (inFlight == null) return;
+  try {
+    await inFlight.timeout(timeout);
+  } catch (_) {}
+}
 
 /// Pure dashcam session logic: capture records plus the
 /// cooldown/dedup gate that decides whether a live detection

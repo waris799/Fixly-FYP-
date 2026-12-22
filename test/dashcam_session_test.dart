@@ -212,6 +212,24 @@ void main() {
       );
     });
 
+    test('stop settles in-flight capture into summary stack', () async {
+      final gate = DashcamCaptureGate();
+      // Capture still holding/recording when Stop is pressed.
+      final inFlight = Future<void>.delayed(
+        const Duration(milliseconds: 50),
+        () => gate.record(capture(id: 'late-1')),
+      );
+      await settleInFlightCapture(inFlight);
+      expect(gate.accepted.map((r) => r.id), ['late-1']);
+      // Null, erroring and over-long captures never block Stop.
+      await settleInFlightCapture(null);
+      await settleInFlightCapture(Future<void>.error(StateError('x')));
+      await settleInFlightCapture(
+        Future<void>.delayed(const Duration(seconds: 5)),
+        timeout: const Duration(milliseconds: 10),
+      );
+    });
+
     test('haversine and session clock', () {
       expect(haversineMeters(31.48, 74.32, 31.48, 74.32), 0);
       expect(haversineMeters(31.48, 74.32, 31.49, 74.32), closeTo(1112, 5));

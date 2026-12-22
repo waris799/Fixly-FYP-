@@ -184,6 +184,10 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
   bool _streaming = false;
   bool _detecting = false;
   bool _queueing = false;
+  // Inference+capture started before Stop; _endSession awaits it
+  // so a capture finishing after Stop still lands in the summary
+  // stack (held draft, never auto-sent).
+  Future<void>? _inFlightCapture;
   DateTime _lastInference = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime? _lastDetectionAt;
   bool? _detectionAvailable;
@@ -337,14 +341,17 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     _detecting = true;
     _lastInference = now;
     final camera = _controller;
-    _detection
+    _inFlightCapture = _detection
         .detectCameraFrame(
           frame,
           sensorOrientation: camera?.description.sensorOrientation ?? 0,
         )
         .timeout(const Duration(seconds: 5))
         .then((frameDetection) async {
-          if (!mounted || _stopping) return;
+          // No _stopping drop: this inference started before Stop,
+          // and _endSession awaits _inFlightCapture, so its capture
+          // must still be held and recorded for the summary.
+          if (!mounted) return;
           final result = frameDetection.result;
           setState(() {
             _detectionAvailable = result.available;
@@ -385,7 +392,10 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
   }
 
   Future<void> _maybeCapture(Detection detection, List<int> jpeg) async {
-    if (_queueing || _stopping) return;
+    // No _stopping check: new frames are already blocked in
+    // _onFrame once stopping; a capture already in flight when
+    // Stop is pressed must finish holding + recording.
+    if (_queueing) return;
     final now = DateTime.now();
     final fix = _captureFix;
     final decision = _gate.check(
@@ -521,6 +531,9 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     if (_stopping) return;
     _stopping = true;
     await _stopStream();
+    // Let an inference/capture already in flight finish holding
+    // its draft and recording it, so the summary stack is complete.
+    await settleInFlightCapture(_inFlightCapture);
     await _gpsSub?.cancel();
     _ticker?.cancel();
     final camera = _controller;
