@@ -230,6 +230,59 @@ void main() {
       );
     });
 
+    test('settle bound covers inference + geocode + evidence write', () {
+      // Inference timeout 5 s + reverse-geocode timeout 3 s +
+      // evidence write/hash/enqueueHeld must fit, or the stop
+      // summary can miss a capture that is still holding.
+      expect(
+        dashcamSettleTimeout,
+        greaterThanOrEqualTo(const Duration(seconds: 12)),
+      );
+    });
+
+    test('capture finishing after dispose still records held draft', () async {
+      // Simulates back-navigation mid-inference: no mounted
+      // widget remains, but the in-flight capture future must
+      // still complete its hold + gate record.
+      final gate = DashcamCaptureGate();
+      var disposed = false;
+      final inFlight = Future<void>.delayed(
+        const Duration(milliseconds: 30),
+        () {
+          // No mounted check here: recording is not UI work.
+          gate.record(capture(id: 'after-dispose'));
+        },
+      );
+      disposed = true;
+      await settleInFlightCapture(inFlight);
+      expect(disposed, isTrue);
+      expect(gate.accepted.map((r) => r.id), ['after-dispose']);
+    });
+
+    test('settle outcome distinguishes pending from settled', () async {
+      expect(
+        await settleInFlightCapture(null),
+        DashcamSettleOutcome.none,
+      );
+      expect(
+        await settleInFlightCapture(Future<void>.value()),
+        DashcamSettleOutcome.settled,
+      );
+      expect(
+        await settleInFlightCapture(Future<void>.error(StateError('x'))),
+        DashcamSettleOutcome.failed,
+      );
+      // Over-long capture: pending, not settled — summary must not
+      // claim a complete stack while the draft is still holding.
+      expect(
+        await settleInFlightCapture(
+          Future<void>.delayed(const Duration(seconds: 5)),
+          timeout: const Duration(milliseconds: 10),
+        ),
+        DashcamSettleOutcome.pending,
+      );
+    });
+
     test('haversine and session clock', () {
       expect(haversineMeters(31.48, 74.32, 31.48, 74.32), 0);
       expect(haversineMeters(31.48, 74.32, 31.49, 74.32), closeTo(1112, 5));
@@ -239,6 +292,99 @@ void main() {
         '1:02:03',
       );
     });
+  });
+
+  group('DashcamStartGate', () {
+    test('hung start: watchdog restart queues, not dropped', () {
+      final gate = DashcamStartGate();
+      final hung = gate.begin()!;
+      // Watchdog fires at 3 s while start hangs to the 5 s stream
+      // timeout: invalidate stale controller, then request restart.
+      gate.invalidate();
+      expect(gate.isCurrent(hung), isFalse);
+      expect(gate.begin(), isNull); // queued behind hung start
+      expect(gate.restartQueued, isTrue);
+      // Hung start finally finishes: caller must start again.
+      expect(gate.finish(hung), isTrue);
+      final retry = gate.begin()!;
+      expect(gate.isCurrent(retry), isTrue);
+      expect(gate.isCurrent(hung), isFalse);
+      expect(gate.finish(retry), isFalse);
+    });
+
+    test('late completion after stop does not restart', () {
+      final gate = DashcamStartGate();
+      final start = gate.begin()!;
+      gate.invalidate(); // Stop / dispose / lifecycle pause
+      expect(gate.isCurrent(start), isFalse);
+      expect(gate.finish(start), isFalse);
+      expect(gate.inProgress, isFalse);
+    });
+
+    test('normal start stays current until replaced', () {
+      final gate = DashcamStartGate();
+      final first = gate.begin()!;
+      expect(gate.finish(first), isFalse);
+      expect(gate.isCurrent(first), isTrue); // running controller
+      final second = gate.begin()!;
+      expect(gate.isCurrent(first), isFalse); // stale frames ignored
+      expect(gate.isCurrent(second), isTrue);
+    });
+  });
+
+  testWidgets('summary shows pending capture, then lists it held', (
+    tester,
+  ) async {
+    late LocalStore store;
+    final record = capture(id: 'pending-1');
+    final first = capture(id: 'first-1');
+    await tester.runAsync(() async {
+      store = await makeStore();
+      await store.enqueueHeld(
+        id: first.id,
+        citizenId: profile.uid,
+        citizenName: profile.name,
+        category: first.category,
+        locality: 'Johar Town, Lahore',
+        description: '',
+        source: 'dashcam',
+      );
+      await store.enqueueHeld(
+        id: record.id,
+        citizenId: profile.uid,
+        citizenName: profile.name,
+        category: record.category,
+        locality: 'Johar Town, Lahore',
+        description: '',
+        source: 'dashcam',
+      );
+    });
+    final pending = Future<DashcamCaptureRecord?>.delayed(
+      const Duration(milliseconds: 100),
+      () => record,
+    );
+    await tester.pumpWidget(
+      wrap(
+        DashcamSummaryScreen(
+          captures: [first],
+          pendingCapture: pending,
+          reportService: _FakeReports(),
+          profile: profile,
+          localStore: store,
+        ),
+      ),
+    );
+    await tester.pump();
+    // Not falsely complete, and Send is paused so the unseen
+    // draft cannot be released unreviewed.
+    expect(find.textContaining('still finishing'), findsOneWidget);
+    expect(find.textContaining('Waiting for finishing'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('still finishing'), findsNothing);
+    expect(find.text('2 capture(s) this session'), findsOneWidget);
+    expect(find.textContaining('Held draft — not sent'), findsWidgets);
+    expect(find.text('Send 2 held report(s) now'), findsOneWidget);
   });
 
   testWidgets('summary lists classification, confidence, id, GPS, held', (

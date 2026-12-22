@@ -10,6 +10,7 @@ import '../../services/auth_service.dart';
 import '../../services/detection_service.dart';
 import '../../services/local_store.dart';
 import '../../services/location_service.dart';
+import '../../services/permission_service.dart';
 import '../../services/report_service.dart';
 import '../../widgets/fixly_widgets.dart';
 import '../camera/camera_page.dart';
@@ -179,7 +180,13 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
 
   CameraController? _controller;
   String? _error;
-  bool _starting = false;
+  // Permanently denied: Android shows no popup again, so the
+  // error state offers Open settings instead of only Try again.
+  bool _cameraPermissionPermanentlyDenied = false;
+  // Serializes camera starts; watchdog/lifecycle/stop invalidate
+  // the generation so late completions from a stale controller
+  // are ignored and a restart queued behind a hung start runs.
+  final DashcamStartGate _startGate = DashcamStartGate();
   bool _stopping = false;
   bool _streaming = false;
   bool _detecting = false;
@@ -248,15 +255,30 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
   }
 
   Future<void> _startCamera() async {
-    if (_starting || _stopping) return;
-    _starting = true;
+    if (_stopping) return;
+    final first = _startGate.begin();
+    // A start is already in progress (possibly hung): this request
+    // is queued and runs when that start finishes, not dropped.
+    if (first == null) return;
+    var generation = first;
+    while (true) {
+      await _startCameraOnce(generation);
+      if (!_startGate.finish(generation)) return;
+      if (_stopping || !mounted) return;
+      final next = _startGate.begin();
+      if (next == null) return;
+      generation = next;
+    }
+  }
+
+  Future<void> _startCameraOnce(int generation) async {
     try {
       final camera = await openRearCamera().timeout(
         const Duration(seconds: 10),
         onTimeout: () =>
             throw StateError('Camera did not start within 10 seconds.'),
       );
-      if (!mounted || _stopping) {
+      if (!mounted || _stopping || !_startGate.isCurrent(generation)) {
         await camera.dispose();
         return;
       }
@@ -264,38 +286,50 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
       setState(() {
         _controller = camera;
         _error = null;
+        _cameraPermissionPermanentlyDenied = false;
       });
       await previous?.dispose();
-      if (!mounted || _stopping || _controller != camera) return;
+      if (!mounted ||
+          _stopping ||
+          !_startGate.isCurrent(generation) ||
+          _controller != camera) {
+        return;
+      }
       // Start the stream immediately, exactly like the working
       // photo CameraPage. The previous 350 ms surface delay left
       // Mahad's iQOO on a black preview with no frames and status
       // stuck on 'starting' (field test 2026-12-22 09:15).
-      await _startStream(camera);
+      await _startStream(camera, generation);
     } catch (e) {
-      if (mounted) {
-        setState(
-          () => _error = e is StateError ? e.message : 'Camera unavailable: $e',
-        );
+      // A stale start failing late must not overwrite the state of
+      // its replacement.
+      if (mounted && _startGate.isCurrent(generation)) {
+        setState(() {
+          _error = e is StateError ? e.message : 'Camera unavailable: $e';
+          _cameraPermissionPermanentlyDenied =
+              e is CameraPermissionDeniedError && e.permanentlyDenied;
+        });
       }
-    } finally {
-      _starting = false;
     }
   }
 
-  Future<void> _startStream(CameraController camera) async {
-    if (_streaming) return;
+  Future<void> _startStream(CameraController camera, int generation) async {
+    if (_streaming && _startGate.isCurrent(generation)) return;
     _framesSeen = 0;
     // Arm the watchdog BEFORE starting: if startImageStream itself
     // hangs (never returns), the watchdog must still restart the
     // camera instead of sitting black on 'starting' forever.
-    _armFrameWatchdog(camera);
+    _armFrameWatchdog(camera, generation);
     try {
       await camera
-          .startImageStream(_onFrame)
+          .startImageStream((frame) => _onFrame(frame, generation))
           .timeout(const Duration(seconds: 5));
+      // Hung start completing after a watchdog restart: this
+      // controller is stale; do not mark its replacement streaming.
+      if (!_startGate.isCurrent(generation)) return;
       _streaming = true;
     } catch (e) {
+      if (!_startGate.isCurrent(generation)) return;
       _streaming = false;
       if (mounted) {
         setState(() => _status = 'Camera stream unavailable: $e');
@@ -307,9 +341,14 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
   /// preview is black and detection can never run. Restart the
   /// camera once or twice instead of sitting on 'starting' with
   /// captured 0 forever.
-  void _armFrameWatchdog(CameraController camera) {
+  void _armFrameWatchdog(CameraController camera, int generation) {
     Future<void>.delayed(const Duration(seconds: 3), () async {
-      if (!mounted || _stopping || _controller != camera) return;
+      if (!mounted ||
+          _stopping ||
+          !_startGate.isCurrent(generation) ||
+          _controller != camera) {
+        return;
+      }
       if (_framesSeen > 0) return;
       if (_cameraRestarts >= 2) {
         setState(() {
@@ -321,6 +360,11 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
         return;
       }
       _cameraRestarts++;
+      // Invalidate before cleanup: if the original start is still
+      // hung (watchdog 3 s < stream timeout 5 s), its late
+      // completion is stale, and the _startCamera below queues
+      // behind it instead of being dropped by a _starting guard.
+      _startGate.invalidate();
       setState(() {
         _error = null;
         _status = 'Restarting camera preview…';
@@ -343,7 +387,10 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     } catch (_) {}
   }
 
-  void _onFrame(CameraImage frame) {
+  void _onFrame(CameraImage frame, int generation) {
+    // Frames from a replaced controller must not count toward
+    // the new controller's watchdog or run inference.
+    if (!_startGate.isCurrent(generation)) return;
     _framesSeen++;
     final now = DateTime.now();
     // Throttled, single-flight inference: at most one run per
@@ -357,6 +404,12 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     _detecting = true;
     _lastInference = now;
     final camera = _controller;
+    // Captured before the async gap: if the widget is disposed
+    // mid-inference (back navigation), the capture must still
+    // land as a held draft instead of being dropped.
+    final store = widget.localStore;
+    final profile = widget.profile;
+    final locationService = widget.locationService;
     _inFlightCapture = _detection
         .detectCameraFrame(
           frame,
@@ -364,24 +417,36 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
         )
         .timeout(const Duration(seconds: 5))
         .then((frameDetection) async {
-          // No _stopping drop: this inference started before Stop,
-          // and _endSession awaits _inFlightCapture, so its capture
-          // must still be held and recorded for the summary.
-          if (!mounted) return;
+          // No _stopping/mounted drop: this inference started
+          // before Stop (and possibly before dispose), and its
+          // capture must still be held. Only UI updates are
+          // mounted-guarded; _endSession awaits _inFlightCapture
+          // so the summary stack includes it.
           final result = frameDetection.result;
-          setState(() {
-            _detectionAvailable = result.available;
-            _latencyMs = result.available ? result.latencyMs : null;
-            _objects = result.available
-                ? result.detections.map(DetectedObject.fromDetection).toList()
-                : [];
-            if (result.available && result.detections.isNotEmpty) {
-              _lastDetectionAt = DateTime.now();
-            }
-          });
+          if (mounted) {
+            setState(() {
+              _detectionAvailable = result.available;
+              _latencyMs = result.available ? result.latencyMs : null;
+              _objects = result.available
+                  ? result.detections.map(DetectedObject.fromDetection).toList()
+                  : [];
+              if (result.available && result.detections.isNotEmpty) {
+                _lastDetectionAt = DateTime.now();
+              }
+            });
+          }
           final best = result.best;
-          if (best != null && frameDetection.jpegBytes != null) {
-            await _maybeCapture(best, frameDetection.jpegBytes!);
+          if (best != null &&
+              frameDetection.jpegBytes != null &&
+              store != null &&
+              profile != null) {
+            await _maybeCapture(
+              best,
+              frameDetection.jpegBytes!,
+              store: store,
+              profile: profile,
+              locationService: locationService,
+            );
           }
         })
         .catchError((Object _) {
@@ -407,7 +472,13 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
         : null;
   }
 
-  Future<void> _maybeCapture(Detection detection, List<int> jpeg) async {
+  Future<void> _maybeCapture(
+    Detection detection,
+    List<int> jpeg, {
+    required LocalStore store,
+    required AuthUserProfile profile,
+    required LocationService? locationService,
+  }) async {
     // No _stopping check: new frames are already blocked in
     // _onFrame once stopping; a capture already in flight when
     // Stop is pressed must finish holding + recording.
@@ -446,8 +517,6 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     final id = const Uuid().v4();
     String? evidencePath;
     try {
-      final store = widget.localStore!;
-      final profile = widget.profile!;
       // Evidence JPEG of the exact frame that produced the
       // detection, retained on device; its hash goes in the report.
       final tempDir = await Directory.systemTemp.createTemp('fixly-dashcam');
@@ -458,8 +527,8 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
       await tempDir.delete(recursive: true).catchError((_) => tempDir);
 
       String? reverseLocality;
-      if (fix != null && widget.locationService != null) {
-        reverseLocality = await widget.locationService!
+      if (fix != null && locationService != null) {
+        reverseLocality = await locationService
             .reverseAddress(fix.latitude, fix.longitude)
             .timeout(const Duration(seconds: 3), onTimeout: () => null);
       }
@@ -546,10 +615,23 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
   Future<void> _endSession() async {
     if (_stopping) return;
     _stopping = true;
+    _startGate.invalidate();
     await _stopStream();
     // Let an inference/capture already in flight finish holding
     // its draft and recording it, so the summary stack is complete.
-    await settleInFlightCapture(_inFlightCapture);
+    // The wait does not cancel the capture: if it outlasts the
+    // bound (slow geocode/evidence write), the summary is told a
+    // capture is still pending instead of claiming completeness.
+    final knownIds = _gate.accepted.map((c) => c.id).toSet();
+    final outcome = await settleInFlightCapture(_inFlightCapture);
+    final pendingCapture = outcome == DashcamSettleOutcome.pending
+        ? _inFlightCapture!.then<DashcamCaptureRecord?>((_) {
+            for (final capture in _gate.accepted) {
+              if (!knownIds.contains(capture.id)) return capture;
+            }
+            return null;
+          }).catchError((Object _) => null)
+        : null;
     await _gpsSub?.cancel();
     _ticker?.cancel();
     final camera = _controller;
@@ -560,6 +642,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
       MaterialPageRoute<void>(
         builder: (_) => DashcamSummaryScreen(
           captures: _gate.accepted,
+          pendingCapture: pendingCapture,
           elapsed: _elapsed,
           reportService: widget.reportService,
           profile: widget.profile,
@@ -574,6 +657,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     if (!widget.canRun || _stopping) return;
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
+      _startGate.invalidate();
       final camera = _controller;
       _controller = null;
       _streaming = false;
@@ -587,6 +671,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
 
   @override
   void dispose() {
+    _startGate.invalidate();
     if (widget.canRun) WidgetsBinding.instance.removeObserver(this);
     _ticker?.cancel();
     _gpsSub?.cancel();
@@ -649,6 +734,17 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
                     icon: Icons.refresh,
                     onPressed: _startCamera,
                   ),
+                  if (_cameraPermissionPermanentlyDenied)
+                    TextButton(
+                      // Returning from settings resumes the app,
+                      // which restarts the camera via lifecycle.
+                      onPressed: () =>
+                          const PermissionHandlerGateway().openSettings(),
+                      child: const Text(
+                        'Open settings',
+                        style: TextStyle(color: Colors.white),
+                      ),
+                    ),
                 ],
               )
             else if (camera != null && camera.value.isInitialized)
@@ -816,6 +912,7 @@ class DashcamSummaryScreen extends StatefulWidget {
   const DashcamSummaryScreen({
     super.key,
     this.captures = const [],
+    this.pendingCapture,
     this.elapsed,
     this.reportService,
     this.profile,
@@ -823,6 +920,13 @@ class DashcamSummaryScreen extends StatefulWidget {
   });
 
   final List<DashcamCaptureRecord> captures;
+
+  /// A capture that was still finishing when Stop's settle bound
+  /// expired. Resolves to its record once the held draft lands
+  /// (or null if it produced none). While pending, the summary
+  /// must not claim a complete stack, and Send stays disabled so
+  /// the unseen draft cannot be released unreviewed.
+  final Future<DashcamCaptureRecord?>? pendingCapture;
   final Duration? elapsed;
   final ReportService? reportService;
   final AuthUserProfile? profile;
@@ -834,8 +938,29 @@ class DashcamSummaryScreen extends StatefulWidget {
 
 class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
   final Set<String> _discarded = {};
+  late final List<DashcamCaptureRecord> _captures = [...widget.captures];
+  bool _pendingCapture = false;
   bool _sending = false;
   String? _message;
+
+  @override
+  void initState() {
+    super.initState();
+    final pending = widget.pendingCapture;
+    if (pending != null) {
+      _pendingCapture = true;
+      pending.then((record) {
+        if (!mounted) return;
+        setState(() {
+          _pendingCapture = false;
+          if (record != null &&
+              !_captures.any((c) => c.id == record.id)) {
+            _captures.add(record);
+          }
+        });
+      }).ignore();
+    }
+  }
 
   bool get _live => widget.localStore != null;
 
@@ -887,7 +1012,7 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
         citizenId: profile.uid,
       );
       if (!mounted) return;
-      final stillQueued = widget.captures
+      final stillQueued = _captures
           .where((c) => !_discarded.contains(c.id) && _pendingFor(c.id) != null)
           .length;
       setState(
@@ -907,7 +1032,7 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
   @override
   Widget build(BuildContext context) {
     if (!_live) return _previewSummary(context);
-    final queued = widget.captures
+    final queued = _captures
         .where((c) => !_discarded.contains(c.id) && _pendingFor(c.id) != null)
         .length;
     return Scaffold(
@@ -917,15 +1042,28 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
           padding: const EdgeInsets.all(24),
           children: [
             SectionHeader(
-              title: widget.captures.isEmpty
+              title: _captures.isEmpty
                   ? 'No issues detected'
-                  : '${widget.captures.length} capture(s) this session',
+                  : '${_captures.length} capture(s) this session',
               subtitle:
                   '${widget.elapsed == null ? '' : 'Session ${formatSessionElapsed(widget.elapsed!)}. '}'
-                  '${widget.captures.isEmpty ? 'The model found nothing above its confidence threshold on this drive.' : 'Held as drafts on this phone — nothing auto-sends. Discard anything that is not a real issue, then send.'}',
+                  '${_captures.isEmpty ? 'The model found nothing above its confidence threshold on this drive.' : 'Held as drafts on this phone — nothing auto-sends. Discard anything that is not a real issue, then send.'}',
             ),
             const SizedBox(height: 20),
-            for (final capture in widget.captures) ...[
+            if (_pendingCapture) ...[
+              const InfoBanner(
+                title: 'One capture still finishing',
+                body:
+                    'A detection from just before Stop is still being '
+                    'held as a draft on this phone. It will appear '
+                    'here when ready (or in My Reports if you leave) '
+                    'and is never auto-sent. Send is paused until '
+                    'you can review it.',
+                icon: Icons.hourglass_top_outlined,
+              ),
+              const SizedBox(height: 16),
+            ],
+            for (final capture in _captures) ...[
               _CaptureTile(
                 capture: capture,
                 stateLabel: _stateLabel(capture),
@@ -947,11 +1085,13 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
             ],
             if (queued > 0)
               PrimaryButton(
-                label: _sending
+                label: _pendingCapture
+                    ? 'Waiting for finishing capture…'
+                    : _sending
                     ? 'Sending…'
                     : 'Send $queued held report(s) now',
                 icon: Icons.send_outlined,
-                onPressed: _sending ? null : _sendQueued,
+                onPressed: _sending || _pendingCapture ? null : _sendQueued,
               ),
             const SizedBox(height: 12),
             SecondaryButton(

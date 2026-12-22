@@ -1,19 +1,90 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+/// Worst-case budget for an in-flight capture to finish holding
+/// its draft after Stop: inference timeout 5 s + reverse-geocode
+/// timeout 3 s + evidence write/hash/enqueueHeld. The old 8 s
+/// bound could expire before the capture recorded, so the stop
+/// summary missed it (the draft was still held safely).
+const Duration dashcamSettleTimeout = Duration(seconds: 12);
+
 /// Waits (bounded) for an inference/capture that was already in
 /// flight when the driver pressed Stop, so its held draft is
 /// recorded before the summary stack is shown. A timeout or error
 /// never blocks ending the session; the draft, if held, stays
 /// sendable from My Reports and never auto-sends.
-Future<void> settleInFlightCapture(
+
+/// Outcome of waiting for an in-flight capture at Stop. [pending]
+/// means the capture is still finishing (the wait does not cancel
+/// it): its held draft may land after the summary opens, so the
+/// summary must say so instead of claiming a complete stack.
+enum DashcamSettleOutcome { none, settled, pending, failed }
+
+Future<DashcamSettleOutcome> settleInFlightCapture(
   Future<void>? inFlight, {
-  Duration timeout = const Duration(seconds: 8),
+  Duration timeout = dashcamSettleTimeout,
 }) async {
-  if (inFlight == null) return;
+  if (inFlight == null) return DashcamSettleOutcome.none;
   try {
     await inFlight.timeout(timeout);
-  } catch (_) {}
+    return DashcamSettleOutcome.settled;
+  } on TimeoutException {
+    return DashcamSettleOutcome.pending;
+  } catch (_) {
+    return DashcamSettleOutcome.failed;
+  }
+}
+
+/// Serializes dashcam camera starts and guards against stale
+/// completions.
+///
+/// The frame watchdog (3 s) can fire while a start is still hung
+/// awaiting the stream timeout (5 s). A plain `_starting` bool
+/// dropped that restart, leaving a black preview. Here a start
+/// requested while one is in progress is queued and runs when the
+/// in-flight start finishes (serialized cleanup/retry), and
+/// [invalidate] (watchdog restart, lifecycle pause, stop, dispose)
+/// makes late completions from the old controller stale so they
+/// cannot mutate state or count frames for its replacement.
+class DashcamStartGate {
+  int _generation = 0;
+  int? _activeGeneration;
+  bool _restartQueued = false;
+
+  bool get inProgress => _activeGeneration != null;
+  bool get restartQueued => _restartQueued;
+
+  /// Begins a start, returning its generation, or queues a restart
+  /// and returns null when a start is already in progress.
+  int? begin() {
+    if (inProgress) {
+      _restartQueued = true;
+      return null;
+    }
+    _activeGeneration = ++_generation;
+    return _activeGeneration;
+  }
+
+  /// Whether [generation] is still the live start/controller.
+  bool isCurrent(int generation) => generation == _generation;
+
+  /// Marks any in-flight or running controller stale and drops a
+  /// queued restart. A later [begin] (e.g. watchdog retry, resume)
+  /// queues behind the hung start instead of being dropped.
+  void invalidate() {
+    _generation++;
+    _restartQueued = false;
+  }
+
+  /// Finishes the start for [generation]; returns true when a
+  /// restart was queued behind it and the caller must start again.
+  bool finish(int generation) {
+    if (generation != _activeGeneration) return false;
+    _activeGeneration = null;
+    final restart = _restartQueued;
+    _restartQueued = false;
+    return restart;
+  }
 }
 
 /// Pure dashcam session logic: capture records plus the
