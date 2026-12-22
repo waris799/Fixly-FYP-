@@ -122,7 +122,13 @@ void main() {
     final parsed = parse(data, requiredRole: UserRole.officer);
     expect(parsed.role, UserRole.officer);
     expect(parsed.department, 'Roads Department');
-    expect(() => parse(data, requiredRole: UserRole.employee), throwsA(isA<AuthException>()));
+    // Staff tabs interchangeable: officer via Employee tab routes as officer.
+    expect(parse(data, requiredRole: UserRole.employee).role, UserRole.officer);
+    // Citizen tab still rejects staff, staff tab still rejects citizens.
+    expect(() => parse(data, requiredRole: UserRole.citizen), throwsA(isA<AuthException>()));
+    final citizen = {'role': 'citizen', 'name': 'Citizen'};
+    expect(() => parse(citizen, requiredRole: UserRole.employee), throwsA(isA<AuthException>()));
+    expect(() => parse(citizen, requiredRole: UserRole.officer), throwsA(isA<AuthException>()));
     expect(() => parse({...data, 'status': 'disabled'}), throwsA(isA<AuthException>()));
     expect(() => parse({...data, 'department': 'Missing'}), throwsA(isA<AuthException>()));
     expect(() => parse({...data, 'role': 'admin'}), throwsA(isA<AuthException>()));

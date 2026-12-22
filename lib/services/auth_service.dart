@@ -97,7 +97,14 @@ AuthUserProfile profileFromUserDoc({
   if (role == UserRole.officer && !mobileDepartments.contains(department)) {
     throw const AuthException('Your officer account has no valid department. Contact your administrator.');
   }
-  if (requiredRole != null && role != requiredRole) {
+  // Staff tabs are interchangeable: an officer who signs in from the
+  // Employee tab (or a field employee from Department officer) routes
+  // by the profile role, so a wrong subtab never blocks a valid staff
+  // login. Citizen vs staff mismatch is still rejected.
+  final staffTab = requiredRole == UserRole.employee ||
+      requiredRole == UserRole.officer;
+  final staffRole = role == UserRole.employee || role == UserRole.officer;
+  if (requiredRole != null && role != requiredRole && !(staffTab && staffRole)) {
     final signInHint = role == UserRole.officer
         ? 'Use the Employee tab, then select Department officer.'
         : 'Use the ${role.label} tab to sign in.';
