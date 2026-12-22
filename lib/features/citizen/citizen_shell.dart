@@ -561,6 +561,38 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
                   );
                 },
               ),
+            if (widget.localStore != null)
+              ValueListenableBuilder<int>(
+                valueListenable: widget.localStore!.heldCount,
+                builder: (context, held, _) {
+                  if (held == 0) return const SizedBox.shrink();
+                  return Column(
+                    children: [
+                      InfoBanner(
+                        title: held == 1
+                            ? '1 held dashcam draft'
+                            : '$held held dashcam drafts',
+                        body:
+                            'Held drafts never auto-send. '
+                            'Send them when you are ready.',
+                        icon: Icons.directions_car_outlined,
+                        warning: true,
+                      ),
+                      const SizedBox(height: 12),
+                      SecondaryButton(
+                        label: 'Send held drafts now',
+                        onPressed: () => widget.localStore!
+                            .releaseHeldAndFlush(
+                              widget.reportService!,
+                              citizenId: widget.profile!.uid,
+                            )
+                            .ignore(),
+                      ),
+                      const SizedBox(height: 18),
+                    ],
+                  );
+                },
+              ),
             if (awaiting > 0) ...[
               InfoBanner(
                 title: awaiting == 1

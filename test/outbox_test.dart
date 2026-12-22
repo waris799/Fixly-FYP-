@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:fixly/models/report.dart';
@@ -312,5 +313,204 @@ void _idempotentCreateTests() {
     expect(fake.lastLocalityVerified, isTrue);
     expect(fake.lastLocalitySource, 'gps-reverse-geocode');
     expect(fake.lastGpsFlags, isEmpty);
+  });
+
+  test(
+    'held dashcam drafts never auto-flush, explicit send releases',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('fixly_held_');
+      addTearDown(() => dir.delete(recursive: true));
+      final store = await _store(dir);
+      await store.enqueueHeld(
+        id: 'held-1',
+        citizenId: 'citizen-1',
+        citizenName: 'Citizen One',
+        category: 'Pothole',
+        locality: 'Kot Khadim Ali Shah, Street 10, Sahiwal',
+        description: 'dashcam',
+        source: 'dashcam',
+      );
+      // Duplicate id held twice keeps one draft.
+      await store.enqueueHeld(
+        id: 'held-1',
+        citizenId: 'citizen-1',
+        citizenName: 'Citizen One',
+        category: 'Pothole',
+        locality: 'Kot Khadim Ali Shah, Street 10, Sahiwal',
+        description: 'dashcam',
+        source: 'dashcam',
+      );
+      expect(store.heldCount.value, 1);
+      expect(store.pendingCount.value, 0);
+      final reports = _FakeReports();
+      // Reconnect/resume auto-flush must not touch held drafts.
+      expect(
+        await store.flushPending(
+          reports,
+          citizenId: 'citizen-1',
+          force: true,
+          ignoreBackoff: true,
+        ),
+        0,
+      );
+      expect(reports.createdIds, isEmpty);
+      expect(store.heldCount.value, 1);
+      // Explicit send releases into outbox and flushes once.
+      expect(
+        await store.releaseHeldAndFlush(reports, citizenId: 'citizen-1'),
+        1,
+      );
+      expect(reports.createdIds, ['held-1']);
+      expect(store.heldCount.value, 0);
+      expect(store.pendingCount.value, 0);
+    },
+  );
+
+  test('held drafts survive restart and stay held', () async {
+    final dir = await Directory.systemTemp.createTemp('fixly_held_');
+    addTearDown(() => dir.delete(recursive: true));
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final store = LocalStore.forTest(prefs: prefs, evidenceDir: dir);
+    await store.initialize();
+    await store.enqueueHeld(
+      id: 'held-2',
+      citizenId: 'citizen-1',
+      citizenName: 'Citizen One',
+      category: 'Garbage',
+      locality: 'Sahiwal',
+      description: '',
+      source: 'dashcam',
+    );
+    final reopened = LocalStore.forTest(prefs: prefs, evidenceDir: dir);
+    await reopened.initialize();
+    expect(reopened.heldReports.single.id, 'held-2');
+    expect(reopened.pendingReports, isEmpty);
+    await reopened.removeHeld('held-2');
+    expect(reopened.heldCount.value, 0);
+  });
+
+  // T-26 acceptance regressions.
+  Map<String, dynamic> legacyJson({
+    required String id,
+    required String source,
+    bool? reviewed,
+  }) => {
+    'id': id,
+    'citizenId': 'citizen-1',
+    'citizenName': 'Citizen One',
+    'category': 'Pothole',
+    'locality': 'Sahiwal',
+    'description': '',
+    'source': source,
+    'createdAt': DateTime(2026, 12, 22).toIso8601String(),
+    if (reviewed != null) 'reviewed': reviewed,
+  };
+
+  test('legacy unreviewed dashcam pending is quarantined, not flushed',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('fixly_held_');
+    addTearDown(() => dir.delete(recursive: true));
+    SharedPreferences.setMockInitialValues({
+      'fixly_pending_reports_v1': jsonEncode([
+        legacyJson(id: 'legacy-dash', source: 'dashcam'),
+        legacyJson(id: 'legacy-photo', source: 'photo'),
+      ]),
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final store = LocalStore.forTest(prefs: prefs, evidenceDir: dir);
+    await store.initialize();
+    expect(store.heldReports.map((r) => r.id), ['legacy-dash']);
+    expect(store.pendingReports.map((r) => r.id), ['legacy-photo']);
+    final reports = _FakeReports();
+    await store.flushPending(reports, citizenId: 'citizen-1', force: true);
+    expect(reports.createdIds, ['legacy-photo']);
+    expect(store.heldCount.value, 1);
+  });
+
+  test('reviewed held draft recovers into outbox on restart, same id',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('fixly_held_');
+    addTearDown(() => dir.delete(recursive: true));
+    SharedPreferences.setMockInitialValues({
+      'fixly_held_dashcam_drafts_v1': jsonEncode([
+        legacyJson(id: 'approved-1', source: 'dashcam', reviewed: true),
+        legacyJson(id: 'held-3', source: 'dashcam', reviewed: false),
+      ]),
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final store = LocalStore.forTest(prefs: prefs, evidenceDir: dir);
+    await store.initialize();
+    expect(store.pendingReports.map((r) => r.id), ['approved-1']);
+    expect(store.pendingReports.single.citizenId, 'citizen-1');
+    expect(store.heldReports.map((r) => r.id), ['held-3']);
+    // Idempotent: a second restart does not duplicate.
+    final reopened = LocalStore.forTest(prefs: prefs, evidenceDir: dir);
+    await reopened.initialize();
+    expect(reopened.pendingReports.map((r) => r.id), ['approved-1']);
+    expect(reopened.heldReports.map((r) => r.id), ['held-3']);
+  });
+
+  test('persistence failure on reviewed transition keeps draft held',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('fixly_held_');
+    addTearDown(() => dir.delete(recursive: true));
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    var failWrites = false;
+    final store = LocalStore.forTest(
+      prefs: prefs,
+      evidenceDir: dir,
+      persistOverride: (key, value) async =>
+          failWrites ? false : prefs.setString(key, value),
+    );
+    await store.initialize();
+    await store.enqueueHeld(
+      id: 'held-fail',
+      citizenId: 'citizen-1',
+      citizenName: 'Citizen One',
+      category: 'Pothole',
+      locality: 'Sahiwal',
+      description: '',
+      source: 'dashcam',
+    );
+    failWrites = true;
+    final reports = _FakeReports();
+    await expectLater(
+      store.releaseHeldAndFlush(reports, citizenId: 'citizen-1'),
+      throwsStateError,
+    );
+    expect(reports.createdIds, isEmpty);
+    expect(store.pendingReports, isEmpty);
+    expect(store.heldReports.single.reviewed, isFalse);
+  });
+
+  test('direct enqueue of unreviewed held id is refused', () async {
+    final dir = await Directory.systemTemp.createTemp('fixly_held_');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = await _store(dir);
+    await store.enqueueHeld(
+      id: 'held-guard',
+      citizenId: 'citizen-1',
+      citizenName: 'Citizen One',
+      category: 'Pothole',
+      locality: 'Sahiwal',
+      description: '',
+      source: 'dashcam',
+    );
+    await expectLater(
+      store.enqueue(
+        id: 'held-guard',
+        citizenId: 'citizen-1',
+        citizenName: 'Citizen One',
+        category: 'Pothole',
+        locality: 'Sahiwal',
+        description: '',
+        source: 'dashcam',
+      ),
+      throwsStateError,
+    );
+    expect(store.pendingReports, isEmpty);
+    expect(store.heldCount.value, 1);
   });
 }

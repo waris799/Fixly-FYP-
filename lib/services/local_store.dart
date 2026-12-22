@@ -58,6 +58,7 @@ class PendingReport {
     this.state = PendingState.pending,
     this.nextRetryAt,
     this.lastError,
+    this.reviewed = false,
   });
 
   final String id;
@@ -91,6 +92,13 @@ class PendingReport {
   final DateTime? nextRetryAt;
   final String? lastError;
 
+  /// T-26 explicit citizen review/approval. Held dashcam drafts
+  /// start unreviewed and can never auto-flush; the reviewed
+  /// transition is persisted in the held store BEFORE the draft
+  /// is enqueued into the outbox. Normal photo/manual enqueues
+  /// are explicit sends, so they are stored reviewed.
+  final bool reviewed;
+
   bool get isTerminal => state == PendingState.failed;
 
   PendingReport copyWith({
@@ -98,6 +106,7 @@ class PendingReport {
     PendingState? state,
     DateTime? nextRetryAt,
     String? lastError,
+    bool? reviewed,
   }) => PendingReport(
     id: id,
     citizenId: citizenId,
@@ -121,6 +130,7 @@ class PendingReport {
     state: state ?? this.state,
     nextRetryAt: nextRetryAt ?? this.nextRetryAt,
     lastError: lastError ?? this.lastError,
+    reviewed: reviewed ?? this.reviewed,
   );
 
   Map<String, dynamic> toJson() => {
@@ -146,6 +156,7 @@ class PendingReport {
     'state': state.name,
     'nextRetryAt': nextRetryAt?.toIso8601String(),
     'lastError': lastError,
+    'reviewed': reviewed,
   };
 
   factory PendingReport.fromJson(Map<String, dynamic> json) => PendingReport(
@@ -175,6 +186,10 @@ class PendingReport {
         : PendingState.pending,
     nextRetryAt: DateTime.tryParse(json['nextRetryAt'] as String? ?? ''),
     lastError: json['lastError'] as String?,
+    // Legacy entries have no reviewed field: unreviewed, so a
+    // legacy dashcam pending item is quarantined on initialize
+    // instead of auto-flushing without proven review.
+    reviewed: json['reviewed'] as bool? ?? false,
   );
 }
 
@@ -197,26 +212,37 @@ class LocalStore {
   factory LocalStore.forTest({
     required SharedPreferences prefs,
     required Directory evidenceDir,
+    Future<bool> Function(String key, String value)? persistOverride,
   }) {
     final store = LocalStore._();
     store._prefsOverride = prefs;
     store._evidenceDirOverride = evidenceDir;
+    store._persistOverride = persistOverride;
     return store;
   }
 
   static const _pendingKey = 'fixly_pending_reports_v1';
+  static const _heldKey = 'fixly_held_dashcam_drafts_v1';
   final _uuid = const Uuid();
 
   SharedPreferences? _prefsOverride;
+  Future<bool> Function(String key, String value)? _persistOverride;
   Directory? _evidenceDirOverride;
   late SharedPreferences _prefs;
   Directory? _evidenceDir;
   List<PendingReport> _pending = [];
+  List<PendingReport> _held = [];
 
   /// Queued-report count for UI banners; updates on enqueue/flush.
   final ValueNotifier<int> pendingCount = ValueNotifier<int>(0);
 
   List<PendingReport> get pendingReports => List.unmodifiable(_pending);
+
+  /// Held dashcam drafts (T-26): separate store, never auto-flushed
+  /// on reconnect/resume/start. Only an explicit citizen send
+  /// releases them into the outbox.
+  final ValueNotifier<int> heldCount = ValueNotifier<int>(0);
+  List<PendingReport> get heldReports => List.unmodifiable(_held);
 
   Future<void> initialize() async {
     _prefs = _prefsOverride ?? await SharedPreferences.getInstance();
@@ -235,6 +261,68 @@ class LocalStore {
       }
     }
     pendingCount.value = _pending.length;
+    final heldRaw = _prefs.getString(_heldKey);
+    if (heldRaw != null && heldRaw.isNotEmpty) {
+      try {
+        final list = jsonDecode(heldRaw) as List<dynamic>;
+        _held = list
+            .map(
+              (e) =>
+                  PendingReport.fromJson(Map<String, dynamic>.from(e as Map)),
+            )
+            .toList();
+      } catch (_) {
+        _held = [];
+      }
+    }
+    // T-26 restart recovery, idempotent by id:
+    // - legacy dashcam pending items without proven review are
+    //   quarantined into the held store, never deleted and never
+    //   auto-flushed;
+    // - held drafts whose reviewed transition was persisted but
+    //   whose enqueue/removal was interrupted move into the
+    //   outbox (explicit send already given);
+    // - an id present in both stores keeps the outbox copy.
+    var recovered = false;
+    final heldIds = _held.map((r) => r.id).toSet();
+    final quarantine = _pending
+        .where((r) => r.source == 'dashcam' && !r.reviewed)
+        .toList();
+    if (quarantine.isNotEmpty) {
+      recovered = true;
+      _pending = _pending
+          .where((r) => !(r.source == 'dashcam' && !r.reviewed))
+          .toList();
+      _held = [
+        ..._held,
+        for (final r in quarantine)
+          if (!heldIds.contains(r.id)) r,
+      ];
+    }
+    final pendingIds = _pending.map((r) => r.id).toSet();
+    final approved = _held.where((r) => r.reviewed).toList();
+    if (approved.isNotEmpty) {
+      recovered = true;
+      _pending = [
+        ..._pending,
+        for (final r in approved)
+          if (!pendingIds.contains(r.id)) r,
+      ];
+      _held = _held.where((r) => !r.reviewed).toList();
+    }
+    final outboxIds = _pending.map((r) => r.id).toSet();
+    if (_held.any((r) => outboxIds.contains(r.id))) {
+      recovered = true;
+      _held = _held.where((r) => !outboxIds.contains(r.id)).toList();
+    }
+    pendingCount.value = _pending.length;
+    heldCount.value = _held.length;
+    if (recovered) {
+      // Best effort: in-memory state is already safe (quarantined
+      // drafts cannot flush), a failed write retries next start.
+      await _persist();
+      await _persistHeld();
+    }
     // Pre-create the evidence folder in the background, as before.
     _resolveEvidenceDir().ignore();
   }
@@ -255,12 +343,19 @@ class LocalStore {
     return _evidenceDir = dir;
   }
 
-  Future<void> _persist() async {
+  Future<bool> _write(String key, List<PendingReport> reports) {
+    final value = jsonEncode(reports.map((r) => r.toJson()).toList());
+    final override = _persistOverride;
+    return override != null
+        ? override(key, value)
+        : _prefs.setString(key, value);
+  }
+
+  /// Persists the outbox; returns the platform write result so
+  /// callers can roll back instead of claiming a durable write.
+  Future<bool> _persist() async {
     pendingCount.value = _pending.length;
-    await _prefs.setString(
-      _pendingKey,
-      jsonEncode(_pending.map((r) => r.toJson()).toList()),
-    );
+    return _write(_pendingKey, _pending);
   }
 
   /// Copies a captured/picked evidence file into the app documents
@@ -314,6 +409,88 @@ class LocalStore {
       for (final existing in _pending) {
         if (existing.id == id) return existing;
       }
+      // T-26: an unreviewed held draft can never slip into the
+      // outbox through a direct enqueue; explicit release only.
+      for (final existing in _held) {
+        if (existing.id == id && !existing.reviewed) {
+          throw StateError(
+            'Held dashcam draft $id is unreviewed; explicit send required.',
+          );
+        }
+      }
+    }
+    final report = PendingReport(
+      id: id ?? _uuid.v4(),
+      citizenId: citizenId,
+      citizenName: citizenName,
+      category: category,
+      locality: locality,
+      description: description,
+      source: source,
+      createdAt: DateTime.now(),
+      latitude: latitude,
+      longitude: longitude,
+      gpsAccuracyM: gpsAccuracyM,
+      gpsCapturedAt: gpsCapturedAt,
+      gpsMocked: gpsMocked,
+      localityVerified: localityVerified,
+      localitySource: localitySource,
+      gpsFlags: gpsFlags,
+      photoHash: photoHash,
+      evidencePath: evidencePath,
+      // A direct enqueue is an explicit citizen send.
+      reviewed: true,
+    );
+    final before = _pending;
+    _pending = [..._pending, report];
+    if (!await _persist()) {
+      _pending = before;
+      pendingCount.value = _pending.length;
+      throw StateError('Could not persist queued report ${report.id}.');
+    }
+    return report;
+  }
+
+  Future<void> removePending(String id) async {
+    final before = _pending;
+    _pending = _pending.where((r) => r.id != id).toList();
+    if (!await _persist()) {
+      _pending = before;
+      pendingCount.value = _pending.length;
+      throw StateError('Could not persist outbox removal of $id.');
+    }
+  }
+
+  Future<bool> _persistHeld() async {
+    heldCount.value = _held.length;
+    return _write(_heldKey, _held);
+  }
+
+  /// Holds a dashcam capture as a draft. Same fields as [enqueue]
+  /// but stored separately and excluded from [flushPending].
+  Future<PendingReport> enqueueHeld({
+    String? id,
+    required String citizenId,
+    required String citizenName,
+    required String category,
+    required String locality,
+    required String description,
+    required String source,
+    double? latitude,
+    double? longitude,
+    double? gpsAccuracyM,
+    DateTime? gpsCapturedAt,
+    bool gpsMocked = false,
+    bool localityVerified = false,
+    String localitySource = 'citizen-text',
+    List<String> gpsFlags = const [],
+    String? photoHash,
+    String? evidencePath,
+  }) async {
+    if (id != null) {
+      for (final existing in [..._held, ..._pending]) {
+        if (existing.id == id) return existing;
+      }
     }
     final report = PendingReport(
       id: id ?? _uuid.v4(),
@@ -335,14 +512,79 @@ class LocalStore {
       photoHash: photoHash,
       evidencePath: evidencePath,
     );
-    _pending = [..._pending, report];
-    await _persist();
+    final before = _held;
+    _held = [..._held, report];
+    if (!await _persistHeld()) {
+      _held = before;
+      heldCount.value = _held.length;
+      throw StateError('Could not persist held draft ${report.id}.');
+    }
     return report;
   }
 
-  Future<void> removePending(String id) async {
-    _pending = _pending.where((r) => r.id != id).toList();
-    await _persist();
+  Future<void> removeHeld(String id) async {
+    final before = _held;
+    _held = _held.where((r) => r.id != id).toList();
+    if (!await _persistHeld()) {
+      _held = before;
+      heldCount.value = _held.length;
+      throw StateError('Could not persist held-draft removal of $id.');
+    }
+  }
+
+  /// Explicit citizen send (T-26), the only path out of the held
+  /// store, same UUID and owner throughout:
+  /// 1. the reviewed/approved transition is persisted in the
+  ///    held store BEFORE any enqueue (failure: rollback, draft
+  ///    stays held and unreviewed, nothing flushes);
+  /// 2. the durable outbox enqueue is awaited and checked
+  ///    (failure: rollback outbox, reviewed draft stays held and
+  ///    restart recovery completes the enqueue idempotently);
+  /// 3. only then is the draft removed from the held store
+  ///    (failure: duplicate in both stores, deduped by id on
+  ///    restart/release, create-if-absent prevents duplicates).
+  Future<int> releaseHeldAndFlush(
+    ReportService reportService, {
+    required String citizenId,
+  }) async {
+    final mine = _held.where((r) => r.citizenId == citizenId).toList();
+    if (mine.isEmpty) return 0;
+    final heldBefore = _held;
+    final approved = [for (final r in mine) r.copyWith(reviewed: true)];
+    _held = [
+      for (final r in _held)
+        if (r.citizenId == citizenId) r.copyWith(reviewed: true) else r,
+    ];
+    if (!await _persistHeld()) {
+      _held = heldBefore;
+      heldCount.value = _held.length;
+      throw StateError('Could not persist reviewed held drafts.');
+    }
+    final pendingBefore = _pending;
+    final pendingIds = _pending.map((r) => r.id).toSet();
+    _pending = [
+      ..._pending,
+      for (final r in approved)
+        if (!pendingIds.contains(r.id)) r,
+    ];
+    if (!await _persist()) {
+      _pending = pendingBefore;
+      pendingCount.value = _pending.length;
+      throw StateError('Could not persist outbox enqueue of held drafts.');
+    }
+    _held = _held.where((r) => r.citizenId != citizenId).toList();
+    if (!await _persistHeld()) {
+      // Draft is durably in the outbox; keep the held copy in
+      // memory too so state matches disk. Restart dedupes by id.
+      _held = heldBefore
+          .map((r) => r.citizenId == citizenId
+              ? r.copyWith(reviewed: true)
+              : r)
+          .toList();
+      heldCount.value = _held.length;
+      throw StateError('Could not persist held-draft removal.');
+    }
+    return flushPending(reportService, citizenId: citizenId, force: true);
   }
 
   bool _flushing = false;
@@ -375,6 +617,10 @@ class LocalStore {
       final at = now ?? DateTime.now();
       for (final report in [..._pending]) {
         if (report.citizenId != citizenId) continue;
+        // T-26 defense in depth: an unreviewed dashcam item must
+        // never auto-flush on any path (reconnect/resume/start/
+        // force), even if quarantine was bypassed.
+        if (report.source == 'dashcam' && !report.reviewed) continue;
         if (!force && report.isTerminal) continue;
         // A genuine reconnect/resume passes ignoreBackoff: the
         // network state just changed, so a backoff scheduled while

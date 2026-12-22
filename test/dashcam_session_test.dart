@@ -223,14 +223,14 @@ void main() {
     });
   });
 
-  testWidgets('summary lists classification, confidence, id, GPS, queued', (
+  testWidgets('summary lists classification, confidence, id, GPS, held', (
     tester,
   ) async {
     late LocalStore store;
     final record = capture(id: 'abcdef123456');
     await tester.runAsync(() async {
       store = await makeStore();
-      await store.enqueue(
+      await store.enqueueHeld(
         id: record.id,
         citizenId: profile.uid,
         citizenName: profile.name,
@@ -258,28 +258,32 @@ void main() {
     expect(find.text('1 capture(s) this session'), findsOneWidget);
     expect(find.text('Pothole · 87%'), findsOneWidget);
     expect(find.textContaining('#ABCDEF'), findsOneWidget);
-    expect(find.textContaining('· Queued'), findsOneWidget);
+    expect(find.textContaining('Held draft — not sent'), findsOneWidget);
     expect(find.textContaining('Johar Town, Lahore'), findsOneWidget);
     expect(find.textContaining('31.48000, 74.32000'), findsOneWidget);
 
-    // Send: queued report flushes with its stable id + dashcam source.
-    await tester.tap(find.text('Send 1 queued report(s) now'));
+    // Send: held draft releases and flushes with its stable id + dashcam source.
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Send 1 held report(s) now'));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    });
     await tester.pumpAndSettle();
     expect(reports.created, hasLength(1));
     expect(reports.created.single['reportId'], 'abcdef123456');
     expect(reports.created.single['source'], 'dashcam');
     expect(find.textContaining('Sent'), findsWidgets);
     expect(store.pendingReports, isEmpty);
+    expect(store.heldReports, isEmpty);
   });
 
-  testWidgets('summary discard removes queued capture before sending', (
+  testWidgets('summary discard removes held capture before sending', (
     tester,
   ) async {
     late LocalStore store;
     final record = capture(id: 'discard-me-1');
     await tester.runAsync(() async {
       store = await makeStore();
-      await store.enqueue(
+      await store.enqueueHeld(
         id: record.id,
         citizenId: profile.uid,
         citizenName: profile.name,
@@ -300,10 +304,14 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Discard capture'));
+    await tester.runAsync(() async {
+      await tester.tap(find.byTooltip('Discard capture'));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    });
     await tester.pumpAndSettle();
     expect(find.textContaining('Discarded'), findsOneWidget);
     expect(store.pendingReports, isEmpty);
+    expect(store.heldReports, isEmpty);
     expect(find.textContaining('Send'), findsNothing);
   });
 

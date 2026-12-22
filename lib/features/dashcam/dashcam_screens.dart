@@ -56,7 +56,7 @@ class DashcamReadyScreen extends StatelessWidget {
                   'Fixly watches the road with the on-device model '
                   'while you drive. Detected potholes, garbage and '
                   'sewage are captured automatically with GPS and '
-                  'queued on this phone — review the stack when '
+                  'held as drafts on this phone — review the stack when '
                   'you stop, then send.',
             ),
             const SizedBox(height: 24),
@@ -71,8 +71,8 @@ class DashcamReadyScreen extends StatelessWidget {
               body:
                   'Mount the phone with a clear view of the road, '
                   'start the session, then leave the controls alone '
-                  'until you park. Captures queue offline and sync '
-                  'when you send them or reconnect.',
+                  'until you park. Captures are held as drafts and '
+                  'only send when you tap send after stopping.',
               icon: Icons.directions_car_outlined,
             ),
             const SizedBox(height: 28),
@@ -460,7 +460,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
           ? '${fix.latitude.toStringAsFixed(5)}, '
                 '${fix.longitude.toStringAsFixed(5)}'
           : 'Location unavailable (dashcam)';
-      await store.enqueue(
+      await store.enqueueHeld(
         id: id,
         citizenId: profile.uid,
         citizenName: profile.name.trim().isEmpty ? 'Citizen' : profile.name,
@@ -497,7 +497,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
       if (mounted) {
         setState(
           () => _status =
-              'Queued ${record.category} ${record.confidenceLabel} · '
+              'Held draft ${record.category} ${record.confidenceLabel} · '
               '#${record.shortId}',
         );
       }
@@ -510,7 +510,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
         ).delete().catchError((_) => File(evidencePath!));
       }
       if (mounted) {
-        setState(() => _status = 'Could not queue capture: $e');
+        setState(() => _status = 'Could not hold capture: $e');
       }
     } finally {
       _queueing = false;
@@ -813,6 +813,9 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
   PendingReport? _pendingFor(String id) {
     final store = widget.localStore;
     if (store == null) return null;
+    for (final report in store.heldReports) {
+      if (report.id == id) return report;
+    }
     for (final report in store.pendingReports) {
       if (report.id == id) return report;
     }
@@ -821,12 +824,17 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
 
   String _stateLabel(DashcamCaptureRecord capture) {
     if (_discarded.contains(capture.id)) return 'Discarded';
+    final store = widget.localStore;
     final pending = _pendingFor(capture.id);
     if (pending == null) return 'Sent';
+    if (store != null && store.heldReports.any((r) => r.id == capture.id)) {
+      return 'Held draft — not sent';
+    }
     return pending.isTerminal ? 'Failed — retry from Reports' : 'Queued';
   }
 
   Future<void> _discard(DashcamCaptureRecord capture) async {
+    await widget.localStore?.removeHeld(capture.id);
     await widget.localStore?.removePending(capture.id);
     final evidence = capture.evidencePath;
     if (evidence != null) {
@@ -845,10 +853,9 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
       _message = null;
     });
     try {
-      final sent = await store.flushPending(
+      final sent = await store.releaseHeldAndFlush(
         service,
         citizenId: profile.uid,
-        ignoreBackoff: true,
       );
       if (!mounted) return;
       final stillQueued = widget.captures
@@ -858,8 +865,8 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
         () => _message = stillQueued == 0
             ? 'All captures sent.'
             : 'Sent $sent report(s). $stillQueued capture(s) still '
-                  'queued — they will sync automatically when you '
-                  'reconnect.',
+                  'held/queued on this phone — send again when you '
+                  'reconnect. Held drafts never auto-send.',
       );
     } catch (e) {
       if (mounted) setState(() => _message = 'Send failed: $e');
@@ -886,7 +893,7 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
                   : '${widget.captures.length} capture(s) this session',
               subtitle:
                   '${widget.elapsed == null ? '' : 'Session ${formatSessionElapsed(widget.elapsed!)}. '}'
-                  '${widget.captures.isEmpty ? 'The model found nothing above its confidence threshold on this drive.' : 'Queued on this phone until you send them. Discard anything that is not a real issue.'}',
+                  '${widget.captures.isEmpty ? 'The model found nothing above its confidence threshold on this drive.' : 'Held as drafts on this phone — nothing auto-sends. Discard anything that is not a real issue, then send.'}',
             ),
             const SizedBox(height: 20),
             for (final capture in widget.captures) ...[
@@ -913,7 +920,7 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
               PrimaryButton(
                 label: _sending
                     ? 'Sending…'
-                    : 'Send $queued queued report(s) now',
+                    : 'Send $queued held report(s) now',
                 icon: Icons.send_outlined,
                 onPressed: _sending ? null : _sendQueued,
               ),
