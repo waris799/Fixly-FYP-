@@ -288,6 +288,58 @@ void _idempotentCreateTests() {
   );
 
   test(
+    'old-id replay: legacy-promoted stored locality matches narrowly',
+    () async {
+      // First write (pre-fix) promoted ", Sahiwal" and stored
+      // "Sahiwal"; the replay document canonicalizes to ''.
+      // Same stable id + exact other payload: succeed, no write.
+      final existing = doc(locality: 'Sahiwal');
+      var writes = 0;
+      await runIdempotentCreate(
+        readExisting: () async => existing,
+        write: () => writes++,
+        document: doc(locality: ', Sahiwal'),
+        rawLocality: ', Sahiwal',
+      );
+      expect(writes, 0);
+      // A different stored area is still a terminal collision.
+      final other = doc(locality: 'Model Town');
+      await expectLater(
+        runIdempotentCreate(
+          readExisting: () async => other,
+          write: () => writes++,
+          document: doc(locality: ', Sahiwal'),
+          rawLocality: ', Sahiwal',
+        ),
+        throwsA(
+          isA<ReportException>().having((e) => e.terminal, 'terminal', isTrue),
+        ),
+      );
+      expect(writes, 0);
+    },
+  );
+
+  test(
+    'leading-empty locality with no existing doc terminally rejects',
+    () async {
+      var writes = 0;
+      await expectLater(
+        runIdempotentCreate(
+          readExisting: () async => null,
+          write: () => writes++,
+          document: doc(locality: ', Sahiwal'),
+          rawLocality: ', Sahiwal',
+        ),
+        throwsA(
+          isA<ReportException>().having((e) => e.terminal, 'terminal', isTrue),
+        ),
+      );
+      expect(writes, 0);
+    },
+  );
+
+
+  test(
     'replay with genuinely different locality is terminal, no overwrite',
     () async {
       final existing = doc(locality: 'Johar Town, Lahore');

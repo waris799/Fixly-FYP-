@@ -225,6 +225,37 @@ void main() {
       expect(normalizeLocality(', Sahiwal'), '');
     });
 
+    test('leading-empty locality explicit-rejects, never promotes', () {
+      // Area segment missing: canonical form is empty, not the
+      // second segment promoted to the routing area.
+      expect(canonicalLocality(', Sahiwal'), '');
+      expect(canonicalLocality('  , Model Town, Lahore'), '');
+      expect(canonicalLocality(',, Sahiwal'), '');
+      // Later empty segments still drop; area-first form intact.
+      expect(canonicalLocality('Model Town,, Lahore'), 'Model Town, Lahore');
+      // Even a Sahiwal rule must not match a leading-empty report.
+      expect(
+        selectRoutingRule(
+          [rule(locality: 'Sahiwal')],
+          locality: ', Sahiwal',
+          category: 'Pothole',
+        ),
+        isNull,
+      );
+      // Stored document locality is empty, so rules/create reject
+      // it instead of routing by the promoted segment.
+      final doc = buildReportDocument(
+        citizenId: 'citizen-1',
+        citizenName: 'Mahad Akbar',
+        category: 'Pothole',
+        locality: ', Sahiwal',
+        description: '',
+        source: 'photo',
+        now: DateTime(2026, 12, 22),
+      );
+      expect(doc['locality'], '');
+    });
+
     test('matching active rule wins over category routing', () {
       final selected = selectRoutingRule(
         [rule()],
@@ -573,7 +604,26 @@ void main() {
     );
     await tester.tap(find.text('Send report'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Enter the locality'), findsOneWidget);
+    expect(find.textContaining('Enter the area first'), findsOneWidget);
+    expect(fake.reports, isEmpty);
+  });
+
+  testWidgets('leading-empty locality blocks sending', (tester) async {
+    final fake = FakeReportService();
+    await tester.pumpWidget(
+      wrap(PhotoAiReviewScreen(reportService: fake, profile: citizen)),
+    );
+    await tester.tap(find.text('Garbage'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, ', Sahiwal');
+    await tester.scrollUntilVisible(
+      find.text('Send report'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.text('Send report'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Enter the area first'), findsOneWidget);
     expect(fake.reports, isEmpty);
   });
 

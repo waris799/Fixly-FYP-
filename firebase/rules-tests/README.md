@@ -21,8 +21,8 @@ java -jar cloud-firestore-emulator-v1.19.8.jar \
 NO_PROXY=localhost FIRESTORE_EMULATOR_HOST=localhost:18085 npm test
 ```
 
-Expected: `RESULT: 134 passed, 0 failed, 134 total` for
-`rules.test.mjs`, then `RESULT: 26 passed, 0 failed, 26 total`
+Expected: `RESULT: 135 passed, 0 failed, 135 total` for
+`rules.test.mjs`, then `RESULT: 28 passed, 0 failed, 28 total`
 for `locality.test.mjs` (`npm test` runs both against the union
 rules; use the same emulator/project for both), with no
 "maximum of 1000 expressions" errors in the output (a deny case
@@ -44,5 +44,5 @@ UUIDs, so risk is accepted; do not use sequential/predictable IDs.
 java -jar cloud-firestore-emulator-v1.19.8.jar --host ::1 --port 18085 --project_id fixly-locality-test
 NO_PROXY=localhost FIRESTORE_EMULATOR_HOST=localhost:18085 npm test
 ```
-Expected: `RESULT: 26 passed, 0 failed, 26 total`.
-Covers locality metadata allowlist/consistency plus T-25 area-first routing CREATE checks (area-first/canonical allow, street-first/double-whitespace deny, category fallback, 200/201-char locality, blank/leading-comma locality deny, legacy double-space rule routed deny); full matrix on phase2-security-rules.
+Expected: `RESULT: 28 passed, 0 failed, 28 total`.
+Covers locality metadata allowlist/consistency plus T-25 area-first routing CREATE checks (area-first/canonical allow, street-first/double-whitespace deny, category fallback, 200/201-char locality, blank/leading-comma (incl. double/spaced) locality deny, admin leading-empty routing-rule deny in rules suite, legacy double-space rule routed deny); full matrix on phase2-security-rules.

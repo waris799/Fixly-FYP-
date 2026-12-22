@@ -303,11 +303,15 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
       now: now,
     );
     final locality = resolved.locality;
-    if (locality.isEmpty) {
+    // Explicit-reject a blank or leading-empty area segment
+    // (", Sahiwal"): the next segment must not be promoted to
+    // the routing area. canonicalLocality returns '' for both.
+    if (canonicalLocality(locality).isEmpty) {
       setState(
         () => _error =
-            'Enter the locality so the department '
-            'can find this issue.',
+            'Enter the area first in the locality '
+            '(for example "Model Town, Lahore") so the '
+            'department can find this issue.',
       );
       return;
     }

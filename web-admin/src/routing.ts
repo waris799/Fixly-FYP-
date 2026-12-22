@@ -65,7 +65,11 @@ export function normalizeLocality(locality: string): string {
 /**
  * Stored routing-rule locality: first comma segment only (the
  * area), trimmed, single-spaced, case preserved, capped at the
- * rules limit of 200 chars.
+ * rules limit of 200 chars. A leading-empty locality
+ * (", Sahiwal") canonicalizes to '' -- the second segment is
+ * never promoted to the area -- and callers must explicit-reject
+ * it (Admin form + addRoutingRule guard below), matching the
+ * Dart canonicalLocality and the Firestore rules deny.
  */
 export function canonicalLocality(locality: string): string {
   return locality.split(',')[0].trim().replace(/\s+/g, ' ').slice(0, 200).trim();
@@ -113,8 +117,17 @@ export interface NewRoutingRule {
 }
 
 export async function addRoutingRule(rule: NewRoutingRule): Promise<string> {
+  // Canonicalize once and explicit-reject a blank/leading-empty
+  // area instead of writing a rule Firestore would deny.
+  const locality = canonicalLocality(rule.locality);
+  if (!locality) {
+    throw new Error(
+      'Enter the area first in the locality '
+      + '(for example "Model Town"), not a leading comma.',
+    );
+  }
   const created = await addDoc(collection(db, 'routingRules'), {
-    locality: canonicalLocality(rule.locality),
+    locality,
     category: rule.category,
     department: rule.department,
     priority: rule.priority,

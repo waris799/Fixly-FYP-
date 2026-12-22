@@ -82,6 +82,8 @@ await check('locality exactly 200 chars',
 await check('locality 201 chars', { locality: 'A'.repeat(201) }, false);
 await check('blank spaces locality', { locality: '   ' }, false);
 await check('leading comma locality', { locality: ', Sahiwal' }, false);
+await check('double leading comma locality', { locality: ',, Sahiwal' }, false);
+await check('spaced leading comma locality', { locality: ' , Sahiwal' }, false);
 await check('legacy double-space rule routed canonical report',
   { department: 'Sanitation', routingRuleId: 'ruleLegacy',
     routingPriority: 'High', locality: 'Model Town, Lahore' }, false);

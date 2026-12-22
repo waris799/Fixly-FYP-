@@ -237,6 +237,9 @@ deny('admin create employee without department', (db) =>
 deny('admin create invalid routing rule', (db) =>
   setDoc(doc(db.admin1, 'routingRules', 'ruleBad'),
     { locality: 'Johar Town', category: 'Garbage', department: SAN, priority: 'Urgent', active: true, createdAt: serverTimestamp() }));
+deny('admin create leading-empty routing rule', (db) =>
+  setDoc(doc(db.admin1, 'routingRules', 'ruleLeadingEmpty'),
+    { locality: ', Sahiwal', category: 'Garbage', department: SAN, priority: 'Normal', active: true, createdAt: serverTimestamp() }));
 deny('admin self-demote', (db) =>
   updateDoc(doc(db.admin1, 'users', 'admin1'), { role: 'citizen' }));
 deny('citizen change category on verify', (db) =>

@@ -75,14 +75,23 @@ String normalizeLocality(String locality) =>
     locality.split(',').first.trim().toLowerCase();
 
 /// Stored locality form: every comma segment trimmed and
-/// single-spaced (case preserved, empty segments dropped), capped
-/// at the rules limit of 200 chars. The cap drops trailing
+/// single-spaced (case preserved, later empty segments dropped),
+/// capped at the rules limit of 200 chars. The cap drops trailing
 /// segments first and only hard-truncates when the area segment
 /// alone exceeds the limit, so the routing key (first segment)
 /// survives whenever it fits at all.
+///
+/// Leading-empty is explicit-reject, never promotion: when the
+/// first comma segment is empty (", Sahiwal"), the area is
+/// missing, so this returns '' instead of silently promoting the
+/// second segment to the routing area. Callers must reject an
+/// empty canonical locality (createReport does, terminally);
+/// Firestore rules likewise deny a leading-comma locality, so
+/// client and rules agree and no routed CREATE is denied late.
 String canonicalLocality(String locality) {
-  final segments = locality
-      .split(',')
+  final rawSegments = locality.split(',');
+  if (rawSegments.first.trim().isEmpty) return '';
+  final segments = rawSegments
       .map((e) => e.trim().replaceAll(RegExp(r'\s+'), ' '))
       .where((e) => e.isNotEmpty)
       .toList();
@@ -463,6 +472,19 @@ const List<String> reportPayloadFields = [
   'photoUrl',
 ];
 
+/// Pre-leading-empty-fix canonical form, which dropped empty
+/// segments anywhere and so promoted ", Sahiwal" to "Sahiwal".
+/// Used ONLY for the narrow old-id replay comparison below; new
+/// writes never use it.
+String _legacyPromotedLocality(String locality) {
+  final segments = locality
+      .split(',')
+      .map((e) => e.trim().replaceAll(RegExp(r'\s+'), ' '))
+      .where((e) => e.isNotEmpty)
+      .toList();
+  return segments.isEmpty ? '' : canonicalLocality(segments.join(', '));
+}
+
 /// True when [existing] is the same citizen report as [document]
 /// (same owner and payload), so a replayed create is a success
 /// without writing. Pure and unit tested.
@@ -473,17 +495,33 @@ const List<String> reportPayloadFields = [
 /// the replayed document carries [canonicalLocality] of the same
 /// queued input. Comparing canonical forms keeps that lost-ack
 /// replay a success instead of a false terminal id collision.
-/// Every other payload field still compares exactly, and a
-/// genuinely different locality still mismatches.
+/// The leading-empty legacy-promotion case is handled narrowly
+/// via [rawLocality] below. Every other payload field still
+/// compares exactly, and a genuinely different locality still
+/// mismatches.
 bool reportPayloadMatches(
   Map<String, dynamic> existing,
-  Map<String, dynamic> document,
-) {
+  Map<String, dynamic> document, {
+  String? rawLocality,
+}) {
   for (final field in reportPayloadFields) {
     final a = existing[field];
     final b = document[field];
     if (field == 'locality' && a is String && b is String) {
-      if (canonicalLocality(a) != canonicalLocality(b)) return false;
+      if (canonicalLocality(a) == canonicalLocality(b)) continue;
+      // Narrow old-id replay: the first write may have stored the
+      // legacy-promoted locality ("Sahiwal") for a queued input
+      // whose area segment was empty (", Sahiwal"), while the
+      // replay document now canonicalizes that input to ''.
+      // Accept only when the raw queued input legacy-promotes to
+      // exactly the stored locality; every other field still
+      // compares exactly and a different area still mismatches.
+      final raw = rawLocality;
+      if (raw == null ||
+          canonicalLocality(raw).isNotEmpty ||
+          _legacyPromotedLocality(raw) != canonicalLocality(a)) {
+        return false;
+      }
     } else if (a is List && b is List) {
       if (a.length != b.length) return false;
       for (var i = 0; i < a.length; i++) {
@@ -505,13 +543,28 @@ Future<void> runIdempotentCreate({
   required Future<Map<String, dynamic>?> Function() readExisting,
   required void Function() write,
   required Map<String, dynamic> document,
+  String? rawLocality,
 }) async {
   final existing = await readExisting();
   if (existing == null) {
+    // Explicit-reject: never write a report whose canonical
+    // locality is empty (blank or leading-empty area segment).
+    // Firestore rules would deny it; failing terminally here
+    // stops the offline outbox retrying an unfixable payload.
+    final locality = document['locality'];
+    if (locality is! String || canonicalLocality(locality).isEmpty) {
+      throw const ReportException(
+        'Enter the area first in the locality '
+        '(for example "Model Town, Lahore") and try again.',
+        terminal: true,
+      );
+    }
     write();
     return;
   }
-  if (reportPayloadMatches(existing, document)) return;
+  if (reportPayloadMatches(existing, document, rawLocality: rawLocality)) {
+    return;
+  }
   throw const ReportException(
     'This report id already exists with different details. '
     'Please submit the report again.',
@@ -641,9 +694,22 @@ class FirebaseReportService implements ReportService {
     String? photoHash,
     String? reportId,
   }) async {
+    // Canonicalize once; a blank/leading-empty area is rejected
+    // explicitly instead of promoting the next segment. With a
+    // stable reportId the transaction still runs so a lost-ack
+    // old-id replay can succeed without writing (runIdempotentCreate
+    // terminally rejects only when no such document exists).
+    final canonical = canonicalLocality(locality);
+    if (canonical.isEmpty && reportId == null) {
+      throw const ReportException(
+        'Enter the area first in the locality '
+        '(for example "Model Town, Lahore") and try again.',
+        terminal: true,
+      );
+    }
     try {
       final rule = await _lookupRoutingRule(
-        locality: canonicalLocality(locality),
+        locality: canonical,
         category: category,
       );
       final document = buildReportDocument(
@@ -691,6 +757,7 @@ class FirebaseReportService implements ReportService {
               },
               write: () => transaction.set(ref, document),
               document: document,
+              rawLocality: locality,
             );
           })
           .timeout(submitTimeout);
