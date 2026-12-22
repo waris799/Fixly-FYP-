@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme.dart';
 import '../../services/auth_service.dart';
+import '../../services/department_service.dart';
 import '../../services/local_store.dart';
 import '../../services/location_service.dart';
 import '../../services/report_service.dart';
@@ -18,12 +19,14 @@ class SplashScreen extends StatefulWidget {
   const SplashScreen({
     super.key,
     this.authService,
+    this.departmentService,
     this.reportService,
     this.locationService,
     this.localStore,
   });
 
   final AuthService? authService;
+  final DepartmentService? departmentService;
   final ReportService? reportService;
   final LocationService? locationService;
   final LocalStore? localStore;
@@ -59,6 +62,7 @@ class _SplashScreenState extends State<SplashScreen> {
               auth,
               profile,
               widget.reportService,
+              departmentService: widget.departmentService,
               locationService: widget.locationService,
               localStore: widget.localStore,
             ),
@@ -127,6 +131,7 @@ class _SplashScreenState extends State<SplashScreen> {
                           MaterialPageRoute<void>(
                             builder: (_) => SignInScreen(
                               authService: widget.authService,
+                              departmentService: widget.departmentService,
                               reportService: widget.reportService,
                               locationService: widget.locationService,
                               localStore: widget.localStore,

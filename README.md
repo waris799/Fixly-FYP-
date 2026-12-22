@@ -3,13 +3,13 @@
 Fixly lets citizens report civic issues (potholes, sanitation, street
 lighting, water & sewerage, …) from a mobile app — including live-camera
 AI detection — deduplicates and routes them to the responsible department,
-and lets department staff and system administrators manage them from web
+and lets department staff and system administrators manage them from mobile and web
 dashboards until citizen-verified closure.
 
 ## Repository structure
 
 ```text
-lib/            Flutter mobile app (citizen + field employee)
+lib/            Flutter mobile app (citizen + field employee + department officer)
 web-admin/      React + TypeScript + Vite web dashboards
                 (department workspace + system admin workspace)
 firebase/       Firestore security rules, indexes, and the Firebase guide
@@ -80,7 +80,7 @@ access:
 | Role | Access |
 | --- | --- |
 | `admin` | Web administration workspace; manages staff accounts |
-| `officer` | Web department workspace (own department's reports) |
+| `officer` | Web/mobile department workspace (own department's reports) |
 | `employee` | Mobile field-employee app (own department's tasks) |
 | `citizen` | Mobile app only; creates and tracks own reports |
 | `disabled` | Access revoked by the admin; sign-in is rejected |
@@ -101,8 +101,8 @@ them there. The very first admin is created once in the Firebase console
   history and the audit log are not connected yet and show honest empty
   states (no mock data); real maps and evidence photos come with the
   next backend steps.
-- **Mobile (`lib/`)**: Flutter citizen/field-employee app — splash,
-  role-based sign-in (citizen self-signup + Google sign-in; employees
+- **Mobile (`lib/`)**: Flutter citizen/field-employee/department-officer app — splash,
+  role-based sign-in (citizen self-signup + Google sign-in; staff
   log in only), complete citizen/employee interfaces, real camera +
   gallery capture with GPS coordinates, live Firestore reports
   (submit → auto-route → assign → repair proof → citizen verify/reopen),
@@ -117,6 +117,12 @@ them there. The very first admin is created once in the Firebase console
   AI-suggested category the citizen confirms or changes; when the
   model cannot run, the app says so and falls back to manual
   selection — detections are never simulated.
+  Department officers select Employee → Department officer at sign-in,
+  then see their own department’s live reports, status counts, report
+  history, active employees, assignments and repair review actions.
+  Officer writes reuse the existing Firestore rules and require a live
+  connection; production rules publication and device testing remain
+  required before release.
 - **Backend rules**: `firebase/firestore.rules` defines the role/
   department access model. It takes effect once published by someone with
   console/CLI access to fixly-691c0 (see `firebase/README.md`); until

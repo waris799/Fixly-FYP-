@@ -49,8 +49,8 @@ abstract class AuthService {
   /// - existing `citizen`/`employee` document: sign in with that
   ///   role, so an employee who taps the Google button still lands
   ///   in the employee shell;
-  /// - existing `officer`/`admin` (web-dashboard roles) or invalid
-  ///   role: sign back out and throw a clear [AuthException].
+  /// - officer accounts use the staff email/password sign-in;
+  ///   admin/invalid roles remain rejected.
   Future<AuthUserProfile?> signInWithGoogle();
 
   Future<void> sendPasswordResetEmail(String email);
@@ -78,9 +78,13 @@ AuthUserProfile profileFromUserDoc({
       'Please contact support or your department administrator.',
     );
   }
+  if (data.containsKey('status') && data['status'] != 'active') {
+    throw const AuthException('This account has been disabled. Contact your administrator.');
+  }
   final role = switch (data['role']) {
     'citizen' => UserRole.citizen,
     'employee' => UserRole.employee,
+    'officer' => UserRole.officer,
     _ => null,
   };
   if (role == null) {
@@ -89,10 +93,17 @@ AuthUserProfile profileFromUserDoc({
       'Please contact support or your department administrator.',
     );
   }
+  final department = data['department'];
+  if (role == UserRole.officer && !mobileDepartments.contains(department)) {
+    throw const AuthException('Your officer account has no valid department. Contact your administrator.');
+  }
   if (requiredRole != null && role != requiredRole) {
+    final signInHint = role == UserRole.officer
+        ? 'Use the Employee tab, then select Department officer.'
+        : 'Use the ${role.label} tab to sign in.';
     throw AuthException(
       'This account is registered as a ${role.label.toLowerCase()} account. '
-      'Use the ${role.label} tab to sign in.',
+      '$signInHint',
     );
   }
   final name = (data['name'] as String?)?.trim() ?? '';
@@ -102,6 +113,7 @@ AuthUserProfile profileFromUserDoc({
     name: name,
     email: (email == null || email.isEmpty) ? (authEmail ?? '') : email,
     role: role,
+    department: department is String ? department : null,
   );
 }
 
@@ -119,7 +131,7 @@ class GoogleProfileResolution {
 }
 
 /// Pure Google role resolution (see [AuthService.signInWithGoogle]
-/// for the rules). Throws [AuthException] for officer/admin or
+/// for the rules). Throws [AuthException] for officer/admin Google sign-in or
 /// invalid roles; the caller signs the session back out.
 GoogleProfileResolution resolveGoogleProfile({
   required String uid,
@@ -143,9 +155,14 @@ GoogleProfileResolution resolveGoogleProfile({
     );
   }
   final roleValue = data['role'];
-  if (roleValue == 'officer' || roleValue == 'admin') {
+  if (roleValue == 'officer') {
     throw const AuthException(
-      'This is a department officer/admin account. '
+      'Use the Employee tab, select Department officer, and sign in with email and password.',
+    );
+  }
+  if (roleValue == 'admin') {
+    throw const AuthException(
+      'This is a system administrator account. '
       'Use the Fixly web dashboard to sign in.',
     );
   }

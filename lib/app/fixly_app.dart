@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/theme.dart';
 import '../features/auth/splash_screen.dart';
 import '../services/auth_service.dart';
+import '../services/department_service.dart';
 import '../services/local_store.dart';
 import '../services/location_service.dart';
 import '../services/report_service.dart';
@@ -14,6 +15,7 @@ class FixlyApp extends StatelessWidget {
   const FixlyApp({
     super.key,
     this.authService,
+    this.departmentService,
     this.reportService,
     this.locationService,
     this.localStore,
@@ -22,6 +24,7 @@ class FixlyApp extends StatelessWidget {
   /// When set, the splash restores any persisted session and routes
   /// by role; when null (tests) the splash is static.
   final AuthService? authService;
+  final DepartmentService? departmentService;
   final ReportService? reportService;
   final LocationService? locationService;
   final LocalStore? localStore;
@@ -34,6 +37,7 @@ class FixlyApp extends StatelessWidget {
       theme: buildFixlyTheme(),
       home: SplashScreen(
         authService: authService,
+        departmentService: departmentService,
         reportService: reportService,
         locationService: locationService,
         localStore: localStore,
