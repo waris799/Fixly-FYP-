@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:fixly/core/theme.dart';
@@ -70,6 +71,28 @@ class _FakeReports implements ReportService {
     required String byUid,
     String? note,
   }) async {}
+}
+
+class _FailingReports extends _FakeReports {
+  @override
+  Future<String> createReport({
+    required String citizenId,
+    required String citizenName,
+    required String category,
+    required String locality,
+    required String description,
+    required String source,
+    double? latitude,
+    double? longitude,
+    double? gpsAccuracyM,
+    DateTime? gpsCapturedAt,
+    bool gpsMocked = false,
+    bool localityVerified = false,
+    String localitySource = 'citizen-text',
+    List<String> gpsFlags = const [],
+    String? photoHash,
+    String? reportId,
+  }) async => throw StateError('offline');
 }
 
 const profile = AuthUserProfile(
@@ -332,6 +355,67 @@ void main() {
     });
   });
 
+  group('awaitWithLateDisposal', () {
+    test('value arriving after timeout is disposed, not leaked', () async {
+      var disposed = false;
+      await expectLater(
+        awaitWithLateDisposal<String>(
+          Future<String>.delayed(
+            const Duration(milliseconds: 60),
+            () => 'late-camera',
+          ),
+          timeout: const Duration(milliseconds: 10),
+          onLateValue: (_) => disposed = true,
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(disposed, isFalse); // not yet arrived
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(disposed, isTrue);
+    });
+
+    test('in-time value is returned and not disposed', () async {
+      var disposed = false;
+      final value = await awaitWithLateDisposal<String>(
+        Future<String>.value('camera'),
+        timeout: const Duration(seconds: 1),
+        onLateValue: (_) => disposed = true,
+      );
+      expect(value, 'camera');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(disposed, isFalse);
+    });
+
+    test('error after timeout is swallowed, timeout reported', () async {
+      var disposed = false;
+      await expectLater(
+        awaitWithLateDisposal<String>(
+          Future<String>.delayed(
+            const Duration(milliseconds: 60),
+            () => throw StateError('open failed late'),
+          ),
+          timeout: const Duration(milliseconds: 10),
+          onLateValue: (_) => disposed = true,
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      // Let the late error land; it must not surface unhandled.
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(disposed, isFalse);
+    });
+
+    test('in-time error propagates', () async {
+      await expectLater(
+        awaitWithLateDisposal<String>(
+          Future<String>.error(StateError('denied')),
+          timeout: const Duration(seconds: 1),
+          onLateValue: (_) {},
+        ),
+        throwsStateError,
+      );
+    });
+  });
+
   testWidgets('summary shows pending capture, then lists it held', (
     tester,
   ) async {
@@ -359,9 +443,9 @@ void main() {
         source: 'dashcam',
       );
     });
-    final pending = Future<DashcamCaptureRecord?>.delayed(
+    final pending = Future<DashcamCaptureOutcome>.delayed(
       const Duration(milliseconds: 100),
-      () => record,
+      () => DashcamCaptureOutcome.held(record),
     );
     await tester.pumpWidget(
       wrap(
@@ -385,6 +469,274 @@ void main() {
     expect(find.text('2 capture(s) this session'), findsOneWidget);
     expect(find.textContaining('Held draft — not sent'), findsWidgets);
     expect(find.text('Send 2 held report(s) now'), findsOneWidget);
+  });
+
+  testWidgets('zero captures + pending never says No issues detected', (
+    tester,
+  ) async {
+    late LocalStore store;
+    await tester.runAsync(() async => store = await makeStore());
+    final pending = Future<DashcamCaptureOutcome>.delayed(
+      const Duration(milliseconds: 100),
+      () => const DashcamCaptureOutcome.noDetection(),
+    );
+    await tester.pumpWidget(
+      wrap(
+        DashcamSummaryScreen(
+          captures: const [],
+          pendingCapture: pending,
+          reportService: _FakeReports(),
+          profile: profile,
+          localStore: store,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Checking last capture…'), findsOneWidget);
+    expect(find.text('No issues detected'), findsNothing);
+    expect(find.textContaining('still finishing'), findsWidgets);
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pumpAndSettle();
+    // Only once pending resolves with no record is it honest.
+    expect(find.text('No issues detected'), findsOneWidget);
+  });
+
+  testWidgets('pending capture failure recovers, Send re-enabled', (
+    tester,
+  ) async {
+    late LocalStore store;
+    final first = capture(id: 'held-1');
+    await tester.runAsync(() async {
+      store = await makeStore();
+      await store.enqueueHeld(
+        id: first.id,
+        citizenId: profile.uid,
+        citizenName: profile.name,
+        category: first.category,
+        locality: 'Johar Town, Lahore',
+        description: '',
+        source: 'dashcam',
+      );
+    });
+    final pending = Future<DashcamCaptureOutcome>.delayed(
+      const Duration(milliseconds: 100),
+      () => throw StateError('capture failed'),
+    );
+    await tester.pumpWidget(
+      wrap(
+        DashcamSummaryScreen(
+          captures: [first],
+          pendingCapture: pending,
+          reportService: _FakeReports(),
+          profile: profile,
+          localStore: store,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('Waiting for finishing'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pumpAndSettle();
+    // Banner clears into an honest failure, Send is usable again,
+    // and the listed held draft was not auto-sent or lost.
+    expect(find.textContaining('still finishing'), findsNothing);
+    expect(find.text('Last capture could not finish'), findsOneWidget);
+    expect(find.text('Send 1 held report(s) now'), findsOneWidget);
+    expect(store.heldReports.map((r) => r.id), ['held-1']);
+  });
+
+  testWidgets('zero captures + pending failure is not No issues', (
+    tester,
+  ) async {
+    late LocalStore store;
+    await tester.runAsync(() async => store = await makeStore());
+    final pending = Future<DashcamCaptureOutcome>.delayed(
+      const Duration(milliseconds: 100),
+      () => throw StateError('capture failed'),
+    );
+    await tester.pumpWidget(
+      wrap(
+        DashcamSummaryScreen(
+          captures: const [],
+          pendingCapture: pending,
+          reportService: _FakeReports(),
+          profile: profile,
+          localStore: store,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('No issues detected'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pumpAndSettle();
+    expect(find.text('No issues detected'), findsNothing);
+    expect(find.text('Last capture could not finish'), findsOneWidget);
+  });
+
+
+  group('typed capture outcomes', () {
+    test('failure stages are typed and labelled honestly', () {
+      const inference = DashcamCaptureOutcome.failed(
+        DashcamCaptureFailureStage.inference,
+        'model timeout',
+      );
+      const hold = DashcamCaptureOutcome.failed(
+        DashcamCaptureFailureStage.hold,
+        'disk full',
+      );
+      expect(inference.isFailure, isTrue);
+      expect(inference.failureLabel, contains('Detection failed'));
+      expect(hold.failureLabel, contains('Could not hold capture'));
+      expect(const DashcamCaptureOutcome.noDetection().isFailure, isFalse);
+      expect(const DashcamCaptureOutcome.skipped().isFailure, isFalse);
+      expect(DashcamCaptureOutcome.held(capture()).record, isNotNull);
+    });
+
+    test('settle failed is immediate, not after the 12 s bound', () async {
+      final watch = Stopwatch()..start();
+      final outcome = await settleInFlightCapture(
+        Future<DashcamCaptureOutcome>.error(StateError('boom')),
+      );
+      expect(outcome, DashcamSettleOutcome.failed);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    });
+
+    test('late cleanup error does not surface unhandled', () async {
+      await expectLater(
+        awaitWithLateDisposal<String>(
+          Future<String>.delayed(
+            const Duration(milliseconds: 60),
+            () => 'late-camera',
+          ),
+          timeout: const Duration(milliseconds: 10),
+          onLateValue: (_) async => throw StateError('dispose failed'),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      // Sync-throwing cleanup is contained too.
+      await expectLater(
+        awaitWithLateDisposal<String>(
+          Future<String>.delayed(
+            const Duration(milliseconds: 60),
+            () => 'late-camera-2',
+          ),
+          timeout: const Duration(milliseconds: 10),
+          onLateValue: (_) => throw StateError('dispose failed sync'),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+    });
+  });
+
+  testWidgets('failures before Stop: summary never says No issues', (
+    tester,
+  ) async {
+    late LocalStore store;
+    await tester.runAsync(() async => store = await makeStore());
+    await tester.pumpWidget(
+      wrap(
+        DashcamSummaryScreen(
+          captures: const [],
+          failedCaptures: 2,
+          lastFailure: 'Could not hold capture: disk full',
+          reportService: _FakeReports(),
+          profile: profile,
+          localStore: store,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('No issues detected'), findsNothing);
+    expect(find.text('Last capture could not finish'), findsOneWidget);
+    expect(find.textContaining('2 capture attempt(s) failed'), findsOneWidget);
+    expect(find.textContaining('disk full'), findsOneWidget);
+  });
+
+  testWidgets('typed hold failure after Stop recovers, Send re-enabled', (
+    tester,
+  ) async {
+    late LocalStore store;
+    final first = capture(id: 'held-typed-1');
+    await tester.runAsync(() async {
+      store = await makeStore();
+      await store.enqueueHeld(
+        id: first.id,
+        citizenId: profile.uid,
+        citizenName: profile.name,
+        category: first.category,
+        locality: 'Johar Town, Lahore',
+        description: '',
+        source: 'dashcam',
+      );
+    });
+    final pending = Future<DashcamCaptureOutcome>.delayed(
+      const Duration(milliseconds: 100),
+      () => const DashcamCaptureOutcome.failed(
+        DashcamCaptureFailureStage.hold,
+        'enqueue failed',
+      ),
+    );
+    await tester.pumpWidget(
+      wrap(
+        DashcamSummaryScreen(
+          captures: [first],
+          pendingCapture: pending,
+          reportService: _FakeReports(),
+          profile: profile,
+          localStore: store,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('Waiting for finishing'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pumpAndSettle();
+    expect(find.text('Last capture could not finish'), findsOneWidget);
+    expect(find.textContaining('enqueue failed'), findsOneWidget);
+    expect(find.text('Send 1 held report(s) now'), findsOneWidget);
+    expect(store.heldReports.map((r) => r.id), ['held-typed-1']);
+  });
+
+  testWidgets('Send releases only reviewed listed held ids', (tester) async {
+    late LocalStore store;
+    final listed = capture(id: 'listed-1');
+    await tester.runAsync(() async {
+      store = await makeStore();
+      for (final id in ['listed-1', 'unseen-1']) {
+        await store.enqueueHeld(
+          id: id,
+          citizenId: profile.uid,
+          citizenName: profile.name,
+          category: 'Pothole',
+          locality: 'Johar Town, Lahore',
+          description: '',
+          source: 'dashcam',
+        );
+      }
+    });
+    final reports = _FakeReports();
+    await tester.pumpWidget(
+      wrap(
+        DashcamSummaryScreen(
+          captures: [listed],
+          reportService: reports,
+          profile: profile,
+          localStore: store,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Send 1 held report(s) now'));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    });
+    await tester.pumpAndSettle();
+    // Only the reviewed capture was created; the unseen held
+    // draft was not released and remains held for review.
+    expect(reports.created.map((r) => r['reportId']), ['listed-1']);
+    expect(store.heldReports.map((r) => r.id), ['unseen-1']);
+    expect(store.pendingReports, isEmpty);
   });
 
   testWidgets('summary lists classification, confidence, id, GPS, held', (
@@ -505,6 +857,128 @@ void main() {
     expect(find.byType(LiveCameraPreview), findsNothing);
   });
 
+  group('stop failure label (never false No issues)', () {
+    String? label({
+      String? cameraError,
+      bool sawAnyFrame = true,
+      bool? detectionAvailable = true,
+      bool unavailableAlreadyCounted = false,
+      bool hasPendingCapture = false,
+    }) => dashcamStopFailureLabel(
+      cameraError: cameraError,
+      sawAnyFrame: sawAnyFrame,
+      detectionAvailable: detectionAvailable,
+      unavailableAlreadyCounted: unavailableAlreadyCounted,
+      hasPendingCapture: hasPendingCapture,
+    );
+
+    test('camera open / permission failure at Stop counts', () {
+      expect(label(cameraError: 'denied'), contains('Camera unavailable'));
+      expect(
+        label(cameraError: 'Camera did not start within 10 seconds.'),
+        contains('Camera unavailable'),
+      );
+    });
+
+    test('no frame ever delivered at Stop counts', () {
+      expect(label(sawAnyFrame: false), contains('no frames'));
+    });
+
+    test('model unavailable / never ready at Stop counts', () {
+      expect(label(detectionAvailable: false), contains('model unavailable'));
+      expect(label(detectionAvailable: null), contains('never became ready'));
+    });
+
+    test('genuine run, already-counted, pending do not double-count', () {
+      expect(label(), isNull);
+      // Inference path already counted unavailable once.
+      expect(
+        label(detectionAvailable: false, unavailableAlreadyCounted: true),
+        isNull,
+      );
+      // Pending typed outcome counts itself in the summary.
+      expect(label(detectionAvailable: null, hasPendingCapture: true), isNull);
+      expect(
+        label(detectionAvailable: false, hasPendingCapture: true),
+        isNull,
+      );
+    });
+  });
+
+  test('real store: held draft never auto-flushes, even forced', () async {
+    final store = await makeStore();
+    await store.enqueueHeld(
+      id: 'held-auto-1',
+      citizenId: profile.uid,
+      citizenName: profile.name,
+      category: 'Pothole',
+      locality: 'Johar Town, Lahore',
+      description: '',
+      source: 'dashcam',
+    );
+    final reports = _FakeReports();
+    // Reconnect/resume/force flush paths must not release held.
+    expect(
+      await store.flushPending(reports, citizenId: profile.uid, force: true),
+      0,
+    );
+    expect(reports.created, isEmpty);
+    expect(store.heldReports.map((r) => r.id), ['held-auto-1']);
+    expect(store.pendingReports, isEmpty);
+  });
+
+  test('real store: reviewed-only retry of already-queued capture', () async {
+    final store = await makeStore();
+    for (final id in ['reviewed-1', 'unseen-2']) {
+      await store.enqueueHeld(
+        id: id,
+        citizenId: profile.uid,
+        citizenName: profile.name,
+        category: 'Pothole',
+        locality: 'Johar Town, Lahore',
+        description: '',
+        source: 'dashcam',
+      );
+    }
+    // Another queued citizen report must not ride along either.
+    await store.enqueue(
+      id: 'photo-1',
+      citizenId: profile.uid,
+      citizenName: profile.name,
+      category: 'Garbage',
+      locality: 'Johar Town, Lahore',
+      description: '',
+      source: 'photo',
+    );
+    // First Send releases reviewed-1 to the outbox but flush fails.
+    expect(
+      await store.releaseHeldAndFlush(
+        _FailingReports(),
+        citizenId: profile.uid,
+        onlyIds: {'reviewed-1'},
+      ),
+      0,
+    );
+    expect(store.heldReports.map((r) => r.id), ['unseen-2']);
+    expect(
+      store.pendingReports.map((r) => r.id),
+      containsAll(['reviewed-1', 'photo-1']),
+    );
+    // Re-Send with no held reviewed left retries exactly that id.
+    final reports = _FakeReports();
+    expect(
+      await store.releaseHeldAndFlush(
+        reports,
+        citizenId: profile.uid,
+        onlyIds: {'reviewed-1'},
+      ),
+      1,
+    );
+    expect(reports.created.map((r) => r['reportId']), ['reviewed-1']);
+    expect(store.heldReports.map((r) => r.id), ['unseen-2']);
+    expect(store.pendingReports.map((r) => r.id), ['photo-1']);
+  });
+
   test('black-preview watchdog and model preload are wired', () {
     final source = File(
       'lib/features/dashcam/dashcam_screens.dart',
@@ -518,5 +992,15 @@ void main() {
     expect(source, contains('1 / camera.value.aspectRatio'));
     expect(source, isNot(contains('FittedBox(')));
     expect(source, contains('frames received'));
+    // Typed outcomes: inference/hold failures are counted and
+    // shown, settle.failed is handled, Send is reviewed-only.
+    expect(source, contains('DashcamCaptureOutcome.failed'));
+    expect(source, contains('DashcamSettleOutcome.failed'));
+    expect(source, contains('onlyIds: reviewedIds'));
+    // Stop snapshot taken before cleanup awaits; builder reads
+    // the snapshot so a pending failure cannot double-count.
+    expect(source, contains('failedCaptures: failedSnapshot'));
+    expect(source, contains('dashcamStopFailureLabel('));
+    expect(source, isNot(contains('Inference failure clears boxes')));
   });
 }

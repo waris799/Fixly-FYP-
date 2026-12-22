@@ -546,14 +546,31 @@ class LocalStore {
   Future<int> releaseHeldAndFlush(
     ReportService reportService, {
     required String citizenId,
+    Set<String>? onlyIds,
   }) async {
-    final mine = _held.where((r) => r.citizenId == citizenId).toList();
-    if (mine.isEmpty) return 0;
+    // onlyIds: release exactly the reviewed held drafts (dashcam
+    // summary Send); other held drafts stay held, never released
+    // unseen. Null releases all of the citizen's (My Reports).
+    bool selected(PendingReport r) =>
+        r.citizenId == citizenId &&
+        (onlyIds == null || onlyIds.contains(r.id));
+    final mine = _held.where(selected).toList();
+    if (mine.isEmpty) {
+      // Reviewed captures may already be queued (released on an
+      // earlier Send that could not flush): retry exactly those.
+      if (onlyIds == null) return 0;
+      return flushPending(
+        reportService,
+        citizenId: citizenId,
+        force: true,
+        onlyIds: onlyIds,
+      );
+    }
     final heldBefore = _held;
     final approved = [for (final r in mine) r.copyWith(reviewed: true)];
     _held = [
       for (final r in _held)
-        if (r.citizenId == citizenId) r.copyWith(reviewed: true) else r,
+        if (selected(r)) r.copyWith(reviewed: true) else r,
     ];
     if (!await _persistHeld()) {
       _held = heldBefore;
@@ -572,19 +589,22 @@ class LocalStore {
       pendingCount.value = _pending.length;
       throw StateError('Could not persist outbox enqueue of held drafts.');
     }
-    _held = _held.where((r) => r.citizenId != citizenId).toList();
+    _held = _held.where((r) => !selected(r)).toList();
     if (!await _persistHeld()) {
       // Draft is durably in the outbox; keep the held copy in
       // memory too so state matches disk. Restart dedupes by id.
       _held = heldBefore
-          .map((r) => r.citizenId == citizenId
-              ? r.copyWith(reviewed: true)
-              : r)
+          .map((r) => selected(r) ? r.copyWith(reviewed: true) : r)
           .toList();
       heldCount.value = _held.length;
       throw StateError('Could not persist held-draft removal.');
     }
-    return flushPending(reportService, citizenId: citizenId, force: true);
+    return flushPending(
+      reportService,
+      citizenId: citizenId,
+      force: true,
+      onlyIds: onlyIds,
+    );
   }
 
   bool _flushing = false;
@@ -609,6 +629,7 @@ class LocalStore {
     bool force = false,
     bool ignoreBackoff = false,
     DateTime? now,
+    Set<String>? onlyIds,
   }) async {
     if (_flushing) return 0;
     _flushing = true;
@@ -617,6 +638,7 @@ class LocalStore {
       final at = now ?? DateTime.now();
       for (final report in [..._pending]) {
         if (report.citizenId != citizenId) continue;
+        if (onlyIds != null && !onlyIds.contains(report.id)) continue;
         // T-26 defense in depth: an unreviewed dashcam item must
         // never auto-flush on any path (reconnect/resume/start/
         // force), even if quarantine was bypassed.

@@ -194,7 +194,18 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
   // Inference+capture started before Stop; _endSession awaits it
   // so a capture finishing after Stop still lands in the summary
   // stack (held draft, never auto-sent).
-  Future<void>? _inFlightCapture;
+  Future<DashcamCaptureOutcome>? _inFlightCapture;
+  // Real inference/hold failures this session, shown honestly in
+  // the summary instead of a false "No issues detected".
+  int _captureFailures = 0;
+  String? _lastCaptureFailure;
+  bool _unavailableCounted = false;
+
+  void _recordFailure(DashcamCaptureOutcome outcome) {
+    _captureFailures++;
+    _lastCaptureFailure = outcome.failureLabel;
+    if (mounted) setState(() => _status = outcome.failureLabel);
+  }
   DateTime _lastInference = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime? _lastDetectionAt;
   bool? _detectionAvailable;
@@ -207,6 +218,9 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
   DateTime? _startedAt;
   Duration _elapsed = Duration.zero;
   int _framesSeen = 0;
+  // Ever saw a frame this session (framesSeen resets per
+  // controller for the watchdog; Stop honesty needs the total).
+  bool _sawAnyFrame = false;
   int _cameraRestarts = 0;
 
   @override
@@ -273,9 +287,26 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
 
   Future<void> _startCameraOnce(int generation) async {
     try {
-      final camera = await openRearCamera().timeout(
-        const Duration(seconds: 10),
-        onTimeout: () =>
+      // Timeout does not cancel the platform open: if the camera
+      // finishes opening after 10 s, dispose that late controller
+      // instead of leaking it (hardware held, never streamed).
+      final camera = await awaitWithLateDisposal(
+        openRearCamera(),
+        timeout: const Duration(seconds: 10),
+        onLateValue: (late) async {
+          try {
+            await late.dispose();
+          } catch (e) {
+            _recordFailure(
+              DashcamCaptureOutcome.failed(
+                DashcamCaptureFailureStage.cleanup,
+                e,
+              ),
+            );
+          }
+        },
+      ).onError<TimeoutException>(
+        (_, _) =>
             throw StateError('Camera did not start within 10 seconds.'),
       );
       if (!mounted || _stopping || !_startGate.isCurrent(generation)) {
@@ -321,12 +352,33 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     // camera instead of sitting black on 'starting' forever.
     _armFrameWatchdog(camera, generation);
     try {
-      await camera
-          .startImageStream((frame) => _onFrame(frame, generation))
-          .timeout(const Duration(seconds: 5));
+      // If the stream only starts after the timeout, stop that
+      // late stream instead of leaving a stale controller running.
+      await awaitWithLateDisposal<void>(
+        camera.startImageStream((frame) => _onFrame(frame, generation)),
+        timeout: const Duration(seconds: 5),
+        onLateValue: (_) async {
+          try {
+            await camera.stopImageStream();
+          } catch (e) {
+            _recordFailure(
+              DashcamCaptureOutcome.failed(
+                DashcamCaptureFailureStage.cleanup,
+                e,
+              ),
+            );
+          }
+        },
+      );
       // Hung start completing after a watchdog restart: this
-      // controller is stale; do not mark its replacement streaming.
-      if (!_startGate.isCurrent(generation)) return;
+      // controller is stale; do not mark its replacement
+      // streaming, and stop the stream it just started.
+      if (!_startGate.isCurrent(generation)) {
+        try {
+          await camera.stopImageStream();
+        } catch (_) {}
+        return;
+      }
       _streaming = true;
     } catch (e) {
       if (!_startGate.isCurrent(generation)) return;
@@ -392,6 +444,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     // the new controller's watchdog or run inference.
     if (!_startGate.isCurrent(generation)) return;
     _framesSeen++;
+    _sawAnyFrame = true;
     final now = DateTime.now();
     // Throttled, single-flight inference: at most one run per
     // 800 ms, never overlapping. Frames in between are dropped,
@@ -410,55 +463,97 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     final store = widget.localStore;
     final profile = widget.profile;
     final locationService = widget.locationService;
-    _inFlightCapture = _detection
-        .detectCameraFrame(
-          frame,
-          sensorOrientation: camera?.description.sensorOrientation ?? 0,
-        )
-        .timeout(const Duration(seconds: 5))
-        .then((frameDetection) async {
-          // No _stopping/mounted drop: this inference started
-          // before Stop (and possibly before dispose), and its
-          // capture must still be held. Only UI updates are
-          // mounted-guarded; _endSession awaits _inFlightCapture
-          // so the summary stack includes it.
-          final result = frameDetection.result;
-          if (mounted) {
-            setState(() {
-              _detectionAvailable = result.available;
-              _latencyMs = result.available ? result.latencyMs : null;
-              _objects = result.available
-                  ? result.detections.map(DetectedObject.fromDetection).toList()
-                  : [];
-              if (result.available && result.detections.isNotEmpty) {
-                _lastDetectionAt = DateTime.now();
-              }
-            });
+    _inFlightCapture = _runInference(
+      frame,
+      sensorOrientation: camera?.description.sensorOrientation ?? 0,
+      store: store,
+      profile: profile,
+      locationService: locationService,
+    ).whenComplete(() => _detecting = false);
+  }
+
+  /// One inference+capture attempt with a typed outcome:
+  /// held / noDetection / skipped / failed(stage, error).
+  /// Inference and hold errors are returned and counted, never
+  /// swallowed, so Stop and the summary can show them honestly
+  /// even when they happen well before the settle bound.
+  Future<DashcamCaptureOutcome> _runInference(
+    CameraImage frame, {
+    required int sensorOrientation,
+    required LocalStore? store,
+    required AuthUserProfile? profile,
+    required LocationService? locationService,
+  }) async {
+    try {
+      final frameDetection = await _detection
+          .detectCameraFrame(frame, sensorOrientation: sensorOrientation)
+          .timeout(const Duration(seconds: 5));
+      // No _stopping/mounted drop: this inference started before
+      // Stop (and possibly before dispose), and its capture must
+      // still be held. Only UI updates are mounted-guarded.
+      final result = frameDetection.result;
+      if (mounted) {
+        setState(() {
+          _detectionAvailable = result.available;
+          _latencyMs = result.available ? result.latencyMs : null;
+          _objects = result.available
+              ? result.detections.map(DetectedObject.fromDetection).toList()
+              : [];
+          if (result.available && result.detections.isNotEmpty) {
+            _lastDetectionAt = DateTime.now();
           }
-          final best = result.best;
-          if (best != null &&
-              frameDetection.jpegBytes != null &&
-              store != null &&
-              profile != null) {
-            await _maybeCapture(
-              best,
-              frameDetection.jpegBytes!,
-              store: store,
-              profile: profile,
-              locationService: locationService,
-            );
-          }
-        })
-        .catchError((Object _) {
-          // Inference failure clears boxes; never keep stale ones.
-          if (mounted) {
-            setState(() {
-              _detectionAvailable = false;
-              _objects = [];
-            });
-          }
-        })
-        .whenComplete(() => _detecting = false);
+        });
+      }
+      if (!result.available) {
+        final outcome = DashcamCaptureOutcome.failed(
+          DashcamCaptureFailureStage.inference,
+          result.error ?? 'detection unavailable',
+        );
+        // Model unavailable repeats every frame; count it once
+        // per session so the summary failure count stays honest.
+        if (!_unavailableCounted) {
+          _unavailableCounted = true;
+          _recordFailure(outcome);
+        }
+        return outcome;
+      }
+      final best = result.best;
+      if (best == null) return const DashcamCaptureOutcome.noDetection();
+      if (frameDetection.jpegBytes == null ||
+          store == null ||
+          profile == null) {
+        final outcome = DashcamCaptureOutcome.failed(
+          DashcamCaptureFailureStage.hold,
+          'detected ${best.category} but no evidence/store to hold it',
+        );
+        _recordFailure(outcome);
+        return outcome;
+      }
+      final outcome = await _maybeCapture(
+        best,
+        frameDetection.jpegBytes!,
+        store: store,
+        profile: profile,
+        locationService: locationService,
+      );
+      if (outcome.isFailure) _recordFailure(outcome);
+      return outcome;
+    } catch (e) {
+      // Inference threw/timed out: clear boxes, count it, return
+      // the failure instead of pretending nothing was detected.
+      if (mounted) {
+        setState(() {
+          _detectionAvailable = false;
+          _objects = [];
+        });
+      }
+      final outcome = DashcamCaptureOutcome.failed(
+        DashcamCaptureFailureStage.inference,
+        e,
+      );
+      _recordFailure(outcome);
+      return outcome;
+    }
   }
 
   /// GPS fix usable for a capture: present and no older than 30 s
@@ -472,7 +567,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
         : null;
   }
 
-  Future<void> _maybeCapture(
+  Future<DashcamCaptureOutcome> _maybeCapture(
     Detection detection,
     List<int> jpeg, {
     required LocalStore store,
@@ -482,7 +577,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     // No _stopping check: new frames are already blocked in
     // _onFrame once stopping; a capture already in flight when
     // Stop is pressed must finish holding + recording.
-    if (_queueing) return;
+    if (_queueing) return const DashcamCaptureOutcome.skipped();
     final now = DateTime.now();
     final fix = _captureFix;
     final decision = _gate.check(
@@ -493,7 +588,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     );
     switch (decision) {
       case DashcamGateDecision.cooldown:
-        return;
+        return const DashcamCaptureOutcome.skipped();
       case DashcamGateDecision.duplicateNearby:
         if (mounted) {
           setState(
@@ -501,7 +596,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
                 '${detection.category} already captured nearby — skipped',
           );
         }
-        return;
+        return const DashcamCaptureOutcome.skipped();
       case DashcamGateDecision.stackFull:
         if (mounted) {
           setState(
@@ -509,7 +604,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
                 'Capture stack full (${_gate.maxCaptures}) — stop to review',
           );
         }
-        return;
+        return const DashcamCaptureOutcome.skipped();
       case DashcamGateDecision.accepted:
         break;
     }
@@ -596,6 +691,7 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
               '#${record.shortId}',
         );
       }
+      return DashcamCaptureOutcome.held(record);
     } catch (e) {
       // Not recorded in the gate: the same issue may be captured
       // again on a later frame instead of being suppressed.
@@ -604,9 +700,12 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
           evidencePath,
         ).delete().catchError((_) => File(evidencePath!));
       }
-      if (mounted) {
-        setState(() => _status = 'Could not hold capture: $e');
-      }
+      // Returned and counted by the caller, not swallowed:
+      // the summary must not claim no issues when holding failed.
+      return DashcamCaptureOutcome.failed(
+        DashcamCaptureFailureStage.hold,
+        e,
+      );
     } finally {
       _queueing = false;
     }
@@ -622,28 +721,64 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     // The wait does not cancel the capture: if it outlasts the
     // bound (slow geocode/evidence write), the summary is told a
     // capture is still pending instead of claiming completeness.
-    final knownIds = _gate.accepted.map((c) => c.id).toSet();
-    final outcome = await settleInFlightCapture(_inFlightCapture);
-    final pendingCapture = outcome == DashcamSettleOutcome.pending
-        ? _inFlightCapture!.then<DashcamCaptureRecord?>((_) {
-            for (final capture in _gate.accepted) {
-              if (!knownIds.contains(capture.id)) return capture;
-            }
-            return null;
-          }).catchError((Object _) => null)
+    final settle = await settleInFlightCapture(_inFlightCapture);
+    final pendingCapture = settle == DashcamSettleOutcome.pending
+        ? _inFlightCapture!
         : null;
+    // Snapshot NOW, before any further await, and pass the
+    // snapshot (not the live fields) through the Navigator
+    // builder. A pending capture landing during GPS/camera
+    // cleanup below counts itself once in the summary; if the
+    // builder re-read _captureFailures after that landing, the
+    // same failure would be counted twice. Likewise a pending
+    // held record is added by the summary, deduped by id.
+    final capturesSnapshot = _gate.accepted;
+    var failedSnapshot = _captureFailures;
+    var lastFailureSnapshot = _lastCaptureFailure;
+    final elapsedSnapshot = _elapsed;
+    // Typed outcomes: a settled failure was already counted by
+    // _runInference and shows immediately (no 12 s wait); an
+    // unexpected throw (settle failed) is counted here; a pending
+    // capture carries its typed outcome to the summary, which
+    // shows held/no-detection/failure when it lands.
+    if (settle == DashcamSettleOutcome.failed) {
+      failedSnapshot++;
+      lastFailureSnapshot = 'Last capture could not finish.';
+    }
+    // Camera-open/permission failure, no frames ever, or model
+    // unavailable/never ready at Stop counted no capture attempt;
+    // count it once here so the summary cannot claim no issues.
+    final stopFailure = dashcamStopFailureLabel(
+      cameraError: _error,
+      sawAnyFrame: _sawAnyFrame,
+      detectionAvailable: _detectionAvailable,
+      unavailableAlreadyCounted: _unavailableCounted,
+      hasPendingCapture: pendingCapture != null,
+    );
+    if (stopFailure != null) {
+      failedSnapshot++;
+      lastFailureSnapshot = stopFailure;
+    }
     await _gpsSub?.cancel();
     _ticker?.cancel();
     final camera = _controller;
     _controller = null;
-    await camera?.dispose();
+    try {
+      await camera?.dispose();
+    } catch (e) {
+      // Cleanup failure must not block the summary; show it there.
+      failedSnapshot++;
+      lastFailureSnapshot = 'Camera cleanup failed: $e';
+    }
     if (!mounted) return;
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
         builder: (_) => DashcamSummaryScreen(
-          captures: _gate.accepted,
+          captures: capturesSnapshot,
           pendingCapture: pendingCapture,
-          elapsed: _elapsed,
+          failedCaptures: failedSnapshot,
+          lastFailure: lastFailureSnapshot,
+          elapsed: elapsedSnapshot,
           reportService: widget.reportService,
           profile: widget.profile,
           localStore: widget.localStore,
@@ -913,6 +1048,8 @@ class DashcamSummaryScreen extends StatefulWidget {
     super.key,
     this.captures = const [],
     this.pendingCapture,
+    this.failedCaptures = 0,
+    this.lastFailure,
     this.elapsed,
     this.reportService,
     this.profile,
@@ -926,7 +1063,12 @@ class DashcamSummaryScreen extends StatefulWidget {
   /// (or null if it produced none). While pending, the summary
   /// must not claim a complete stack, and Send stays disabled so
   /// the unseen draft cannot be released unreviewed.
-  final Future<DashcamCaptureRecord?>? pendingCapture;
+  final Future<DashcamCaptureOutcome>? pendingCapture;
+
+  /// Inference/hold/cleanup failures already known at Stop.
+  /// Non-zero means the summary must not claim no issues.
+  final int failedCaptures;
+  final String? lastFailure;
   final Duration? elapsed;
   final ReportService? reportService;
   final AuthUserProfile? profile;
@@ -940,6 +1082,10 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
   final Set<String> _discarded = {};
   late final List<DashcamCaptureRecord> _captures = [...widget.captures];
   bool _pendingCapture = false;
+  bool _pendingFailed = false;
+  late int _failedCaptures = widget.failedCaptures;
+  late String? _lastFailure = widget.lastFailure;
+  bool get _hasFailures => _pendingFailed || _failedCaptures > 0;
   bool _sending = false;
   String? _message;
 
@@ -949,16 +1095,39 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
     final pending = widget.pendingCapture;
     if (pending != null) {
       _pendingCapture = true;
-      pending.then((record) {
-        if (!mounted) return;
-        setState(() {
-          _pendingCapture = false;
-          if (record != null &&
-              !_captures.any((c) => c.id == record.id)) {
-            _captures.add(record);
-          }
-        });
-      }).ignore();
+      pending.then(
+        (outcome) {
+          if (!mounted) return;
+          setState(() {
+            _pendingCapture = false;
+            switch (outcome.kind) {
+              case DashcamCaptureOutcomeKind.held:
+                final record = outcome.record!;
+                if (!_captures.any((c) => c.id == record.id)) {
+                  _captures.add(record);
+                }
+              case DashcamCaptureOutcomeKind.failed:
+                _pendingFailed = true;
+                _failedCaptures++;
+                _lastFailure = outcome.failureLabel;
+              case DashcamCaptureOutcomeKind.noDetection:
+              case DashcamCaptureOutcomeKind.skipped:
+                break;
+            }
+          });
+        },
+        onError: (Object e) {
+          // Unexpected throw: recover honestly, Send re-enabled,
+          // any landed held draft stays held, never auto-sent.
+          if (!mounted) return;
+          setState(() {
+            _pendingCapture = false;
+            _pendingFailed = true;
+            _failedCaptures++;
+            _lastFailure = 'Last capture could not finish: $e';
+          });
+        },
+      ).ignore();
     }
   }
 
@@ -1007,9 +1176,17 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
       _message = null;
     });
     try {
+      // Send releases exactly the reviewed captures listed here
+      // (not discarded); any other held draft on the phone —
+      // unseen in this summary — stays held, never released.
+      final reviewedIds = _captures
+          .where((c) => !_discarded.contains(c.id))
+          .map((c) => c.id)
+          .toSet();
       final sent = await store.releaseHeldAndFlush(
         service,
         citizenId: profile.uid,
+        onlyIds: reviewedIds,
       );
       if (!mounted) return;
       final stillQueued = _captures
@@ -1042,12 +1219,18 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
           padding: const EdgeInsets.all(24),
           children: [
             SectionHeader(
-              title: _captures.isEmpty
-                  ? 'No issues detected'
-                  : '${_captures.length} capture(s) this session',
+              // Never claim "No issues detected" while a capture
+              // is still finishing or failed to finish.
+              title: _captures.isNotEmpty
+                  ? '${_captures.length} capture(s) this session'
+                  : _pendingCapture
+                  ? 'Checking last capture…'
+                  : _hasFailures
+                  ? 'Session summary'
+                  : 'No issues detected',
               subtitle:
                   '${widget.elapsed == null ? '' : 'Session ${formatSessionElapsed(widget.elapsed!)}. '}'
-                  '${_captures.isEmpty ? 'The model found nothing above its confidence threshold on this drive.' : 'Held as drafts on this phone — nothing auto-sends. Discard anything that is not a real issue, then send.'}',
+                  '${_captures.isNotEmpty ? 'Held as drafts on this phone — nothing auto-sends. Discard anything that is not a real issue, then send.' : _pendingCapture ? 'One capture from just before Stop is still finishing, so this summary is not complete yet.' : _hasFailures ? 'Some captures could not finish, so this summary may be incomplete.' : 'The model found nothing above its confidence threshold on this drive.'}',
             ),
             const SizedBox(height: 20),
             if (_pendingCapture) ...[
@@ -1060,6 +1243,20 @@ class _DashcamSummaryScreenState extends State<DashcamSummaryScreen> {
                     'and is never auto-sent. Send is paused until '
                     'you can review it.',
                 icon: Icons.hourglass_top_outlined,
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (_hasFailures) ...[
+              InfoBanner(
+                title: 'Last capture could not finish',
+                body:
+                    '$_failedCaptures capture attempt(s) failed '
+                    'this session${_lastFailure == null ? '' : ' (last: $_lastFailure)'} '
+                    'and are not listed here. If a held draft did '
+                    'land on this phone it will be in My Reports — '
+                    'held drafts never auto-send. Send below '
+                    'applies only to the captures listed here.',
+                icon: Icons.error_outline,
               ),
               const SizedBox(height: 16),
             ],
