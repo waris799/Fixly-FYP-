@@ -214,11 +214,12 @@ void _idempotentCreateTests() {
   Map<String, dynamic> doc({
     String citizenId = 'citizen-1',
     String category = 'Pothole',
+    String locality = 'Johar Town, Lahore',
   }) => buildReportDocument(
     citizenId: citizenId,
     citizenName: 'Citizen One',
     category: category,
-    locality: 'Johar Town, Lahore',
+    locality: locality,
     description: '',
     source: 'photo',
     now: DateTime(2026, 12, 21),
@@ -256,6 +257,53 @@ void _idempotentCreateTests() {
       );
       expect(writes, 0);
       expect(existing['status'], 'assigned');
+    },
+  );
+
+  test(
+    'lost-ack replay: pre-T25 raw stored locality matches canonical doc',
+    () async {
+      // First write (pre-canonicalization) stored the raw queued
+      // locality; the replay document canonicalizes the same input.
+      final existing = doc(locality: 'Johar Town, Lahore')
+        ..['locality'] = '  Johar   Town ,  Lahore ';
+      var writes = 0;
+      await runIdempotentCreate(
+        readExisting: () async => existing,
+        write: () => writes++,
+        document: doc(locality: '  Johar   Town ,  Lahore '),
+      );
+      expect(writes, 0);
+      // Street-first raw order is preserved by canonicalization, so
+      // a pre-T25 street-first stored locality also replays clean.
+      final streetFirst = doc(locality: 'Johar Town, Lahore')
+        ..['locality'] = '12  Main   Boulevard , Johar  Town , Lahore';
+      await runIdempotentCreate(
+        readExisting: () async => streetFirst,
+        write: () => writes++,
+        document: doc(locality: '12  Main   Boulevard , Johar  Town , Lahore'),
+      );
+      expect(writes, 0);
+    },
+  );
+
+  test(
+    'replay with genuinely different locality is terminal, no overwrite',
+    () async {
+      final existing = doc(locality: 'Johar Town, Lahore');
+      var writes = 0;
+      await expectLater(
+        runIdempotentCreate(
+          readExisting: () async => existing,
+          write: () => writes++,
+          document: doc(locality: 'Model Town, Lahore'),
+        ),
+        throwsA(
+          isA<ReportException>().having((e) => e.terminal, 'terminal', isTrue),
+        ),
+      );
+      expect(writes, 0);
+      expect(existing['locality'], 'Johar Town, Lahore');
     },
   );
 

@@ -466,6 +466,15 @@ const List<String> reportPayloadFields = [
 /// True when [existing] is the same citizen report as [document]
 /// (same owner and payload), so a replayed create is a success
 /// without writing. Pure and unit tested.
+///
+/// Locality is the one narrow exception to exact comparison: a
+/// report first written before T-25 canonicalization may be stored
+/// with raw spacing (double spaces, padded/empty segments) while
+/// the replayed document carries [canonicalLocality] of the same
+/// queued input. Comparing canonical forms keeps that lost-ack
+/// replay a success instead of a false terminal id collision.
+/// Every other payload field still compares exactly, and a
+/// genuinely different locality still mismatches.
 bool reportPayloadMatches(
   Map<String, dynamic> existing,
   Map<String, dynamic> document,
@@ -473,7 +482,9 @@ bool reportPayloadMatches(
   for (final field in reportPayloadFields) {
     final a = existing[field];
     final b = document[field];
-    if (a is List && b is List) {
+    if (field == 'locality' && a is String && b is String) {
+      if (canonicalLocality(a) != canonicalLocality(b)) return false;
+    } else if (a is List && b is List) {
       if (a.length != b.length) return false;
       for (var i = 0; i < a.length; i++) {
         if (a[i] != b[i]) return false;
