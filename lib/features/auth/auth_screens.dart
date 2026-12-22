@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 
 import '../../services/auth_service.dart';
+import '../../services/department_service.dart';
 import '../../services/local_store.dart';
 import '../../services/location_service.dart';
 import '../../services/report_service.dart';
 import '../../widgets/fixly_widgets.dart';
 import '../citizen/citizen_shell.dart';
 import '../employee/employee_shell.dart';
+import '../department/department_shell.dart';
 
 export '../../services/auth_service.dart' show UserRole;
 
@@ -51,32 +53,44 @@ Widget homeForProfile(
   ReportService? reportService, {
   LocationService? locationService,
   LocalStore? localStore,
-}) => profile.role == UserRole.citizen
-    ? CitizenShell(
+  DepartmentService? departmentService,
+}) => switch (profile.role) {
+  UserRole.citizen => CitizenShell(
         authService: auth,
         profile: profile,
         reportService: reportService,
         locationService: locationService,
         localStore: localStore,
-      )
-    : EmployeeShell(
+      ),
+  UserRole.employee => EmployeeShell(
         authService: auth,
         profile: profile,
         reportService: reportService,
         locationService: locationService,
         localStore: localStore,
-      );
+      ),
+  UserRole.officer => DepartmentShell(
+    authService: auth,
+    profile: profile,
+    departmentService: departmentService,
+    reportService: reportService,
+    locationService: locationService,
+    localStore: localStore,
+  ),
+};
 
 class SignInScreen extends StatefulWidget {
   const SignInScreen({
     super.key,
     this.authService,
+    this.departmentService,
     this.reportService,
     this.locationService,
     this.localStore,
   });
 
   final AuthService? authService;
+  final DepartmentService? departmentService;
   final ReportService? reportService;
   final LocationService? locationService;
   final LocalStore? localStore;
@@ -131,6 +145,7 @@ class _SignInScreenState extends State<SignInScreen> {
             _auth,
             profile,
             widget.reportService,
+            departmentService: widget.departmentService,
             locationService: widget.locationService,
             localStore: widget.localStore,
           ),
@@ -176,6 +191,7 @@ class _SignInScreenState extends State<SignInScreen> {
             _auth,
             profile,
             widget.reportService,
+            departmentService: widget.departmentService,
             locationService: widget.locationService,
             localStore: widget.localStore,
           ),
@@ -219,6 +235,20 @@ class _SignInScreenState extends State<SignInScreen> {
                 });
               },
             ),
+            if (_role != UserRole.citizen) ...[
+              const SizedBox(height: 12),
+              FixlyTabs(
+                labels: const ['Field employee', 'Department officer'],
+                selected: _role == UserRole.officer ? 'Department officer' : 'Field employee',
+                onChanged: (label) {
+                  if (_busy) return;
+                  setState(() {
+                    _role = label == 'Department officer' ? UserRole.officer : UserRole.employee;
+                    _error = null;
+                  });
+                },
+              ),
+            ],
             const SizedBox(height: 24),
             TextField(
               controller: _emailController,
@@ -230,9 +260,11 @@ class _SignInScreenState extends State<SignInScreen> {
                 if (_error != null) setState(() => _error = null);
               },
               decoration: InputDecoration(
-                labelText: _role == UserRole.citizen
-                    ? 'Email'
-                    : 'Employee email',
+                labelText: switch (_role) {
+                  UserRole.citizen => 'Email',
+                  UserRole.employee => 'Employee email',
+                  UserRole.officer => 'Officer email',
+                },
                 prefixIcon: const Icon(Icons.mail_outline),
               ),
             ),
@@ -321,9 +353,9 @@ class _SignInScreenState extends State<SignInScreen> {
               ),
             ] else
               const InfoBanner(
-                title: 'Employee accounts are created by your administrator',
+                title: 'Staff accounts are created by your administrator',
                 body:
-                    'Employee accounts are created by your department '
+                    'Staff accounts are created by your department '
                     'administrator. Contact your department office if you '
                     "don't have login details.",
                 icon: Icons.admin_panel_settings_outlined,

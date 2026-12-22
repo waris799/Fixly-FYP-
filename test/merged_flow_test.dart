@@ -241,24 +241,39 @@ void main() {
       expect(r.profile.role, UserRole.employee);
     });
 
-    test('officer/admin documents are rejected for the mobile app', () {
-      for (final role in ['officer', 'admin']) {
-        expect(
-          () => resolveGoogleProfile(
-            uid: 'u3',
-            authName: 'Officer',
-            authEmail: 'o@b.com',
-            data: {'name': 'Officer', 'email': 'o@b.com', 'role': role},
+    test('officer Google is redirected to email sign-in, admin to web', () {
+      // S7: officers use the mobile department dashboard via the
+      // Employee > Department officer email/password tab, never Google.
+      expect(
+        () => resolveGoogleProfile(
+          uid: 'u3',
+          authName: 'Officer',
+          authEmail: 'o@b.com',
+          data: {'name': 'Officer', 'email': 'o@b.com', 'role': 'officer'},
+        ),
+        throwsA(
+          isA<AuthException>().having(
+            (e) => e.message,
+            'message',
+            contains('Department officer'),
           ),
-          throwsA(
-            isA<AuthException>().having(
-              (e) => e.message,
-              'message',
-              contains('web dashboard'),
-            ),
+        ),
+      );
+      expect(
+        () => resolveGoogleProfile(
+          uid: 'u3',
+          authName: 'Admin',
+          authEmail: 'o@b.com',
+          data: {'name': 'Admin', 'email': 'o@b.com', 'role': 'admin'},
+        ),
+        throwsA(
+          isA<AuthException>().having(
+            (e) => e.message,
+            'message',
+            contains('web dashboard'),
           ),
-        );
-      }
+        ),
+      );
     });
 
     test('invalid role is rejected', () {

@@ -1,29 +1,38 @@
-/// Role stored on the Firestore `users/{uid}` document.
-///
-/// Only [citizen] and [employee] use the mobile app. Department
-/// officer/admin accounts exist for the web dashboards; if one signs
-/// in here (e.g. via Google) the app signs it back out with a clear
-/// message instead of guessing a mobile role for it.
-enum UserRole { citizen, employee }
+/// Roles stored on Firestore `users/{uid}` documents.
+/// System administrator accounts remain web-only.
+enum UserRole { citizen, employee, officer }
 
 extension UserRoleX on UserRole {
-  /// Value written to / read from Firestore.
   String get firestoreValue => name;
 
-  String get label => this == UserRole.citizen ? 'Citizen' : 'Employee';
+  String get label => switch (this) {
+    UserRole.citizen => 'Citizen',
+    UserRole.employee => 'Employee',
+    UserRole.officer => 'Department officer',
+  };
 }
 
-/// Signed-in user as the UI needs it: identity plus Firestore role.
+/// Keep in sync with the department allowlist in firestore.rules.
+const mobileDepartments = [
+  'Roads Department',
+  'Sanitation',
+  'Street Lighting',
+  'Water & Sewerage',
+];
+
+/// Identity plus Firestore role and department (when present).
 class AuthUserProfile {
   const AuthUserProfile({
     required this.uid,
     required this.name,
     required this.email,
     required this.role,
+    this.department,
   });
 
   final String uid;
   final String name;
   final String email;
   final UserRole role;
+  final String? department;
 }
