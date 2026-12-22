@@ -206,6 +206,16 @@ class Report {
         '&query=$latitude,$longitude';
   }
 
+  /// Honest photo-evidence labels (web parity, Department.tsx
+  /// Evidence): photo storage is not connected, so no uploaded
+  /// before/after image exists to verify against.
+  String get beforePhotoLabel => photoHash != null && photoHash!.isNotEmpty
+      ? 'Before photo: hash recorded \u00b7 image not uploaded yet'
+      : 'Before photo: no photo attached yet \u00b7 image not uploaded';
+
+  String get afterPhotoLabel =>
+      'After photo: not uploaded yet \u2014 photo storage is not connected';
+
   String get title => '$category · $shortId';
   String get meta => '$capturedLabel · $source';
   String get severityLabel =>

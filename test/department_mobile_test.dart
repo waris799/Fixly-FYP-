@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fixly/app/fixly_app.dart';
 import 'package:fixly/features/auth/auth_screens.dart';
 import 'package:fixly/features/department/department_shell.dart';
+import 'package:fixly/features/reports/report_details_screen.dart';
 import 'package:fixly/models/report.dart';
 import 'package:fixly/services/auth_service.dart';
 import 'package:fixly/services/department_service.dart';
+import 'package:fixly/services/report_service.dart';
 
 const officer = AuthUserProfile(
   uid: 'officer-1', name: 'Test Officer', email: 'officer@example.com',
@@ -22,6 +26,13 @@ const unrelatedReport = Report(
   id: 'garbage-1', category: 'Garbage', capturedLabel: 'Today',
   source: 'Manual', status: ReportStatus.submitted,
   locationLabel: 'Sahiwal', department: 'Sanitation',
+);
+
+const hashedRepair = Report(
+  id: 'road-3', category: 'Pothole', capturedLabel: 'Today',
+  source: 'Photo', status: ReportStatus.awaitingVerification,
+  locationLabel: 'Sahiwal', department: 'Roads Department',
+  photoHash: 'abc123hash',
 );
 
 const repair = Report(
@@ -57,6 +68,9 @@ class _FakeDepartment extends Fake implements DepartmentService {
   ReportStatus? target;
   DepartmentEmployee? assigned;
   String? updatedReport;
+  String? note;
+  bool trackCancel = false;
+  bool employeesCancelled = false;
 
   @override
   Stream<List<Report>> watchReports(AuthUserProfile officer) {
@@ -66,6 +80,16 @@ class _FakeDepartment extends Fake implements DepartmentService {
 
   @override
   Stream<List<DepartmentEmployee>> watchEmployees(AuthUserProfile officer) {
+    if (trackCancel) {
+      late StreamController<List<DepartmentEmployee>> controller;
+      controller = StreamController<List<DepartmentEmployee>>(
+        onListen: () => controller.add(const [
+          DepartmentEmployee(uid: 'employee-1', name: 'Road Worker', department: 'Roads Department'),
+        ]),
+        onCancel: () => employeesCancelled = true,
+      );
+      return controller.stream;
+    }
     return Stream.value(const [
       DepartmentEmployee(uid: 'employee-1', name: 'Road Worker', department: 'Roads Department'),
       DepartmentEmployee(uid: 'employee-2', name: 'Other Worker', department: 'Sanitation'),
@@ -78,10 +102,12 @@ class _FakeDepartment extends Fake implements DepartmentService {
     required Report report,
     required ReportStatus target,
     DepartmentEmployee? employee,
+    String? note,
   }) async {
     this.target = target;
     assigned = employee;
     updatedReport = report.id;
+    this.note = note;
   }
 }
 
@@ -190,11 +216,93 @@ void main() {
     expect(find.text('Assign field repair'), findsNothing);
     expect(find.text('Verify repair'), findsOneWidget);
     expect(find.text('Reopen report'), findsOneWidget);
+    await tester.ensureVisible(find.text('Verify repair'));
     await tester.tap(find.text('Verify repair'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Confirm'));
     await tester.pumpAndSettle();
     expect(data.target, ReportStatus.verified);
+  });
+
+  test('review note parity: reopen requires note, verify optional', () {
+    expect(() => departmentReviewNote(ReportStatus.reopened, '  '),
+        throwsA(isA<ReportException>()));
+    expect(() => departmentReviewNote(ReportStatus.reopened, null),
+        throwsA(isA<ReportException>()));
+    expect(departmentReviewNote(ReportStatus.reopened, '  still broken  '),
+        'still broken');
+    expect(departmentReviewNote(ReportStatus.verified, ''),
+        'Repair verified by department officer');
+    expect(departmentReviewNote(ReportStatus.verified, '  looks good '),
+        'looks good');
+    expect(() => departmentReviewNote(ReportStatus.reopened, 'x' * 501),
+        throwsA(isA<ReportException>()));
+    expect(departmentReviewNote(ReportStatus.reopened, 'x' * 500).length, 500);
+  });
+
+  testWidgets('reopen without note blocked, with note trimmed to service',
+      (tester) async {
+    usePhone(tester);
+    final data = _FakeDepartment();
+    await tester.pumpWidget(MaterialApp(home: DepartmentReportDetails(
+      service: data, officer: officer, report: hashedRepair,
+    )));
+    await tester.pumpAndSettle();
+    // Photo honesty: hash shown, no uploaded/verified implication.
+    expect(find.textContaining('hash recorded'), findsOneWidget);
+    expect(find.textContaining('abc123hash'), findsOneWidget);
+    expect(find.textContaining('After photo: not uploaded yet'),
+        findsOneWidget);
+    expect(find.textContaining('not available for verification'),
+        findsOneWidget);
+    await tester.ensureVisible(find.text('Reopen report'));
+    await tester.tap(find.text('Reopen report'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Add a note explaining'), findsOneWidget);
+    expect(data.target, isNull);
+    await tester.enterText(find.byType(TextField), '  drain still blocked  ');
+    await tester.ensureVisible(find.text('Reopen report'));
+    await tester.tap(find.text('Reopen report'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm'));
+    await tester.pumpAndSettle();
+    expect(data.target, ReportStatus.reopened);
+    expect(departmentReviewNote(ReportStatus.reopened, data.note),
+        'drain still blocked');
+  });
+
+  testWidgets('verify without note allowed, photo honesty without hash',
+      (tester) async {
+    usePhone(tester);
+    final data = _FakeDepartment();
+    await tester.pumpWidget(MaterialApp(home: DepartmentReportDetails(
+      service: data, officer: officer, report: repair,
+    )));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('no photo attached yet'), findsOneWidget);
+    expect(find.textContaining('After photo: not uploaded yet'),
+        findsOneWidget);
+    await tester.ensureVisible(find.text('Verify repair'));
+    await tester.tap(find.text('Verify repair'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm'));
+    await tester.pumpAndSettle();
+    expect(data.target, ReportStatus.verified);
+    expect(departmentReviewNote(ReportStatus.verified, data.note),
+        'Repair verified by department officer');
+  });
+
+  testWidgets('citizen report details show photo honesty labels',
+      (tester) async {
+    usePhone(tester);
+    await tester.pumpWidget(const MaterialApp(
+        home: ReportDetailsScreen(report: hashedRepair)));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('hash recorded'), findsOneWidget);
+    expect(find.textContaining('After photo: not uploaded yet'),
+        findsOneWidget);
+    expect(find.textContaining('not available for verification'),
+        findsOneWidget);
   });
 
   testWidgets('direct cross-department detail is blocked', (tester) async {
@@ -204,5 +312,17 @@ void main() {
     )));
     expect(find.text('This report is outside your department.'), findsOneWidget);
     expect(find.text('Assign'), findsNothing);
+  });
+  testWidgets('employee listener cancels when leaving details', (tester) async {
+    usePhone(tester);
+    final data = _FakeDepartment()..trackCancel = true;
+    await tester.pumpWidget(MaterialApp(home: DepartmentReportDetails(
+      service: data, officer: officer, report: roadReport,
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('Road Worker'), findsOneWidget);
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    await tester.pumpAndSettle();
+    expect(data.employeesCancelled, isTrue);
   });
 }

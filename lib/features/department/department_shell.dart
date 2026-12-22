@@ -13,6 +13,15 @@ String _errorMessage(Object? error) => error is ReportException
     ? error.message
     : 'Could not load or update live department data. Check your connection and permissions.';
 
+/// Broadcast wrapper whose source subscription is cancelled when the
+/// last listener leaves (navigate/retry/logout), instead of the
+/// default asBroadcastStream behaviour of pausing it forever.
+Stream<T> _cancellableBroadcast<T>(Stream<T> source) =>
+    source.asBroadcastStream(
+      onListen: (subscription) => subscription.resume(),
+      onCancel: (subscription) => subscription.cancel(),
+    );
+
 class DepartmentShell extends StatefulWidget {
   const DepartmentShell({
     super.key,
@@ -48,7 +57,7 @@ class _DepartmentShellState extends State<DepartmentShell> {
   @override
   void initState() {
     super.initState();
-    if (_valid) _reports = _service.watchReports(widget.profile).asBroadcastStream();
+    if (_valid) _reports = _cancellableBroadcast(_service.watchReports(widget.profile));
   }
 
   Future<void> _signOut() async {
@@ -107,7 +116,7 @@ class _DepartmentShellState extends State<DepartmentShell> {
                         Text(_errorMessage(snapshot.error), textAlign: TextAlign.center),
                         TextButton(
                           onPressed: () => setState(() {
-                            _reports = _service.watchReports(widget.profile).asBroadcastStream();
+                            _reports = _cancellableBroadcast(_service.watchReports(widget.profile));
                           }),
                           child: const Text('Retry'),
                         ),
@@ -246,8 +255,15 @@ class DepartmentReportDetails extends StatefulWidget {
 
 class _DepartmentReportDetailsState extends State<DepartmentReportDetails> {
   Stream<List<DepartmentEmployee>>? _employees;
+  final _noteController = TextEditingController();
   bool _busy = false;
   String? _error;
+
+  @override
+  void dispose() {
+    _noteController.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -256,12 +272,24 @@ class _DepartmentReportDetailsState extends State<DepartmentReportDetails> {
         widget.officer.role == UserRole.officer &&
         widget.report.department == widget.officer.department &&
         mobileDepartments.contains(widget.officer.department)) {
-      _employees = widget.service.watchEmployees(widget.officer).asBroadcastStream();
+      _employees = _cancellableBroadcast(widget.service.watchEmployees(widget.officer));
     }
   }
 
   Future<void> _update(ReportStatus target, [DepartmentEmployee? employee]) async {
     if (_busy) return;
+    // Web parity: reopening requires a nonblank note; verify optional.
+    if (target == ReportStatus.reopened &&
+        _noteController.text.trim().isEmpty) {
+      setState(() => _error =
+          'Add a note explaining why the repair is being rejected, '
+          'so the field team knows what to fix.');
+      return;
+    }
+    if (_noteController.text.trim().length > 500) {
+      setState(() => _error = 'Keep the note to 500 characters or fewer.');
+      return;
+    }
     final action = employee != null ? 'Assign to ${employee.name}'
         : target == ReportStatus.verified ? 'Verify repair' : 'Reopen report';
     final confirmed = await showDialog<bool>(
@@ -282,7 +310,8 @@ class _DepartmentReportDetailsState extends State<DepartmentReportDetails> {
     });
     try {
       await widget.service.updateReport(
-        officer: widget.officer, report: widget.report, target: target, employee: employee,
+        officer: widget.officer, report: widget.report, target: target,
+        employee: employee, note: _noteController.text,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -323,6 +352,13 @@ class _DepartmentReportDetailsState extends State<DepartmentReportDetails> {
           Text(report.description ?? 'No description provided.'),
           const SizedBox(height: 12),
           Text('Assigned to: ${report.assignedEmployeeName ?? 'Unassigned'}'),
+          const SizedBox(height: 12),
+          Text(report.beforePhotoLabel),
+          if (report.photoHash != null && report.photoHash!.isNotEmpty)
+            Text('Photo hash: ${report.photoHash}',
+                style: Theme.of(context).textTheme.bodySmall),
+          Text(report.afterPhotoLabel),
+          const Text('Photos are not available for verification in the app yet.'),
           const SizedBox(height: 20),
           if (_error != null) Text(_error!, style: const TextStyle(color: FixlyColors.rust)),
           if (_busy) const LinearProgressIndicator(),
@@ -352,6 +388,18 @@ class _DepartmentReportDetailsState extends State<DepartmentReportDetails> {
             ),
           ],
           if (report.status == ReportStatus.awaitingVerification) ...[
+            TextField(
+              controller: _noteController,
+              maxLength: 500,
+              maxLines: 3,
+              enabled: !_busy,
+              decoration: const InputDecoration(
+                labelText: 'Verification note',
+                hintText: 'Optional when verifying; required when '
+                    'reopening \u2014 what still needs fixing?',
+              ),
+            ),
+            const SizedBox(height: 12),
             FilledButton(onPressed: _busy ? null : () => _update(ReportStatus.verified),
               child: const Text('Verify repair')),
             OutlinedButton(onPressed: _busy ? null : () => _update(ReportStatus.reopened),

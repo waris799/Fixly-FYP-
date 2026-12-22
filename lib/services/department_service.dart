@@ -17,6 +17,28 @@ class DepartmentEmployee {
   final String department;
 }
 
+/// Web parity (Department.tsx decide + reports.ts verify/reject):
+/// reopening requires a nonblank note so the field team knows what
+/// to fix; verifying keeps the note optional. The trimmed note is
+/// preserved exactly in the history entry, max 500 chars (rules
+/// history note bound). Blank verify falls back to the web default.
+String departmentReviewNote(ReportStatus target, String? note) {
+  final trimmed = (note ?? '').trim();
+  if (trimmed.length > 500) {
+    throw const ReportException(
+      'Keep the note to 500 characters or fewer.',
+    );
+  }
+  if (target == ReportStatus.reopened && trimmed.isEmpty) {
+    throw const ReportException(
+      'Add a note explaining why the repair is being rejected, '
+      'so the field team knows what to fix.',
+    );
+  }
+  if (trimmed.isNotEmpty) return trimmed;
+  return 'Repair verified by department officer';
+}
+
 bool canAssignDepartmentReport(ReportStatus status) => const {
   ReportStatus.submitted,
   ReportStatus.assigned,
@@ -35,6 +57,7 @@ abstract class DepartmentService {
     required Report report,
     required ReportStatus target,
     DepartmentEmployee? employee,
+    String? note,
   });
 }
 
@@ -111,6 +134,7 @@ class FirebaseDepartmentService implements DepartmentService {
     required Report report,
     required ReportStatus target,
     DepartmentEmployee? employee,
+    String? note,
   }) async {
     final department = _department(officer);
     final assignment = target == ReportStatus.assigned &&
@@ -123,6 +147,7 @@ class FirebaseDepartmentService implements DepartmentService {
         (review && employee != null)) {
       throw const ReportException('This report action is not allowed.');
     }
+    final reviewNote = review ? departmentReviewNote(target, note) : null;
     final reportRef = _db.collection('reports').doc(report.id);
     try {
       await _db.runTransaction((transaction) async {
@@ -161,9 +186,9 @@ class FirebaseDepartmentService implements DepartmentService {
         final rawName = actor['name'];
         final actorName = rawName is String && rawName.trim().isNotEmpty && rawName.length <= 100
             ? rawName : officer.uid;
-        final note = assignment ? 'Assigned to $employeeName'
-            : target == ReportStatus.verified ? 'Repair verified by department officer'
-            : 'Repair reopened by department officer';
+        final historyNote = assignment
+            ? 'Assigned to $employeeName'
+            : reviewNote!;
         transaction.update(reportRef, {
           'status': target.firestoreValue,
           if (assignment) 'assignedEmployeeId': employee!.uid,
@@ -174,7 +199,7 @@ class FirebaseDepartmentService implements DepartmentService {
               status: target,
               by: actorName,
               byUid: officer.uid,
-              note: note,
+              note: historyNote,
               now: DateTime.now(),
             ),
           ]),

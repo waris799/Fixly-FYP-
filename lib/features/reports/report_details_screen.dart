@@ -137,6 +137,14 @@ class _ReportDetailsScreenState extends State<ReportDetailsScreen> {
             ),
             const SizedBox(height: 20),
             const RoadPlaceholder(height: 220),
+            const SizedBox(height: 12),
+            Text(report.beforePhotoLabel),
+            if (report.photoHash != null && report.photoHash!.isNotEmpty)
+              Text('Photo hash: ${report.photoHash}',
+                  style: Theme.of(context).textTheme.bodySmall),
+            Text(report.afterPhotoLabel),
+            const Text(
+                'Photos are not available for verification in the app yet.'),
             const SizedBox(height: 20),
             DetailRow(
               icon: Icons.location_on_outlined,
