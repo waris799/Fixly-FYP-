@@ -156,7 +156,7 @@ void main() {
   });
 
   group('exact street address', () {
-    test('subThoroughfare + thoroughfare first, then area/city', () {
+    test('area first, then subThoroughfare + thoroughfare, then city', () {
       expect(
         exactAddressFromPlacemarkFields(
           subThoroughfare: '12',
@@ -165,7 +165,7 @@ void main() {
           locality: 'Lahore',
           postalCode: '54700',
         ),
-        '12 Main Boulevard, Model Town, Lahore, 54700',
+        'Model Town, 12 Main Boulevard, Lahore, 54700',
       );
     });
     test('blank street falls back to name, duplicates dropped', () {
@@ -177,9 +177,21 @@ void main() {
           subLocality: 'Model Town',
           locality: 'Model Town',
         ),
-        'Main Boulevard, Model Town',
+        'Model Town, Main Boulevard',
       );
       expect(exactAddressFromPlacemarkFields(), isNull);
+    });
+    test('blank subLocality still puts city area before street', () {
+      expect(
+        exactAddressFromPlacemarkFields(
+          subThoroughfare: '10',
+          thoroughfare: 'Street 10',
+          subLocality: '  ',
+          locality: 'Sahiwal',
+          subAdministrativeArea: 'Sahiwal District',
+        ),
+        'Sahiwal, 10 Street 10',
+      );
     });
     test('verified fix locality is exact address', () {
       final r = resolveLocality(
@@ -190,12 +202,12 @@ void main() {
           accuracyM: 8,
           capturedAt: now,
           reverseLocality: 'Model Town, Lahore',
-          exactAddress: '12 Main Boulevard, Model Town, Lahore',
+          exactAddress: 'Model Town, 12 Main Boulevard, Lahore',
         ),
         fromGallery: false,
         now: now,
       );
-      expect(r.locality, '12 Main Boulevard, Model Town, Lahore');
+      expect(r.locality, 'Model Town, 12 Main Boulevard, Lahore');
       expect(r.verified, isTrue);
     });
   });

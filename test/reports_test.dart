@@ -819,22 +819,143 @@ void main() {
     expect(find.text('No tasks here yet.'), findsOneWidget);
   });
 
-  test('exact street address still matches area routing rule', () {
-    final rule = selectRoutingRule(
-      [
-        const RoutingRule(
-          id: 'r1',
-          locality: 'Model Town',
-          category: 'Pothole',
-          department: 'Roads Department',
-          priority: 'High',
-          active: true,
-        ),
-      ],
-      locality: '12 Main Boulevard, Model Town, Lahore',
+  // T-25 Q1=A area-first: replaces the obsolete street-first test.
+  // Matching is first-comma-segment ONLY, exactly like
+  // firestore.rules validRouting.
+  test('area-first exact address matches area rule, street-first does not',
+      () {
+    const rules = [
+      RoutingRule(
+        id: 'r1',
+        locality: 'Model Town',
+        category: 'Pothole',
+        department: 'Sanitation',
+        priority: 'High',
+        active: true,
+      ),
+    ];
+    expect(
+      selectRoutingRule(
+        rules,
+        locality: 'Model Town, 12 Main Boulevard, Lahore',
+        category: 'Pothole',
+      )?.id,
+      'r1',
+    );
+    // Street-first (pre-T25 stored form) must NOT match: rules
+    // would deny the routed CREATE, so the client falls back to
+    // category routing instead of inventing a match.
+    expect(
+      selectRoutingRule(
+        rules,
+        locality: '12 Main Boulevard, Model Town, Lahore',
+        category: 'Pothole',
+      ),
+      isNull,
+    );
+  });
+
+  test('conflicting priority: area rule wins, street rule never hijacks',
+      () {
+    const rules = [
+      RoutingRule(
+        id: 'street-high',
+        locality: '12 Main Boulevard',
+        category: 'Pothole',
+        department: 'Street Lighting',
+        priority: 'High',
+        active: true,
+      ),
+      RoutingRule(
+        id: 'area-low',
+        locality: 'Model Town',
+        category: 'Pothole',
+        department: 'Sanitation',
+        priority: 'Low',
+        active: true,
+      ),
+      RoutingRule(
+        id: 'area-high',
+        locality: 'model town',
+        category: 'Pothole',
+        department: 'Water & Sewerage',
+        priority: 'High',
+        active: true,
+      ),
+    ];
+    final selected = selectRoutingRule(
+      rules,
+      locality: 'Model Town, 12 Main Boulevard, Lahore',
       category: 'Pothole',
     );
-    expect(rule?.id, 'r1');
+    expect(selected?.id, 'area-high');
+  });
+
+  test('manual suffix after area still matches, blank locality does not',
+      () {
+    const rules = [
+      RoutingRule(
+        id: 'r1',
+        locality: 'Kot Khadim Ali Shah',
+        category: 'Garbage',
+        department: 'Sanitation',
+        priority: 'Normal',
+        active: true,
+      ),
+    ];
+    expect(
+      selectRoutingRule(
+        rules,
+        locality: 'Kot Khadim Ali Shah, St #10, Sahiwal',
+        category: 'Garbage',
+      )?.id,
+      'r1',
+    );
+    expect(
+      selectRoutingRule(rules, locality: '   ', category: 'Garbage'),
+      isNull,
+    );
+    expect(
+      selectRoutingRule(rules, locality: ', Sahiwal', category: 'Garbage'),
+      isNull,
+    );
+  });
+
+  test('double whitespace canonicalizes in stored locality and key', () {
+    expect(normalizeLocality('  Model   Town , Lahore'), 'model town');
+    final doc = buildReportDocument(
+      citizenId: 'citizen-1',
+      citizenName: 'Mahad Akbar',
+      category: 'Pothole',
+      locality: '  Model   Town ,  12  Main   Boulevard , Lahore ',
+      description: '',
+      source: 'photo',
+      now: DateTime(2026, 12, 22),
+    );
+    // Stored first segment is single-spaced, so the rules
+    // trim+lower comparison equals normalizeLocality.
+    expect(doc['locality'], 'Model Town, 12 Main Boulevard, Lahore');
+  });
+
+  test('200-char limit: trailing segments drop, area segment survives',
+      () {
+    final area = 'A' * 50;
+    final doc = buildReportDocument(
+      citizenId: 'citizen-1',
+      citizenName: 'Mahad Akbar',
+      category: 'Pothole',
+      locality: '$area, ${'B' * 100}, ${'C' * 100}',
+      description: '',
+      source: 'photo',
+      now: DateTime(2026, 12, 22),
+    );
+    final stored = doc['locality'] as String;
+    expect(stored.length, lessThanOrEqualTo(200));
+    expect(stored, '$area, ${'B' * 100}');
+    expect(normalizeLocality(stored), area.toLowerCase());
+    // Area alone over the limit hard-truncates to exactly 200.
+    expect(canonicalLocality('D' * 250).length, 200);
+    expect(canonicalLocality('  , , '), '');
   });
 
   test('map pin url uses exact GPS coordinates', () {
@@ -844,7 +965,7 @@ void main() {
       capturedLabel: 'Today',
       source: 'Dashcam',
       status: ReportStatus.assigned,
-      locationLabel: '12 Main Boulevard, Model Town, Lahore',
+      locationLabel: 'Model Town, 12 Main Boulevard, Lahore',
       latitude: 31.4800,
       longitude: 74.3200,
     );
@@ -852,5 +973,16 @@ void main() {
       report.mapPinUrl,
       'https://www.google.com/maps/search/?api=1&query=31.48,74.32',
     );
+    // Coordinate-only pin: no GPS means no pin URL, never a
+    // silent address search dressed as a pin.
+    const noGps = Report(
+      id: 'pin-2',
+      category: 'Pothole',
+      capturedLabel: 'Today',
+      source: 'Manual',
+      status: ReportStatus.assigned,
+      locationLabel: 'Model Town, 12 Main Boulevard, Lahore',
+    );
+    expect(noGps.mapPinUrl, isNull);
   });
 }

@@ -497,8 +497,15 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
                   if (report?.coordinatesLabel != null) ...[
                     const SizedBox(height: 4),
                     Text(
-                      'Map pin: ${report!.coordinatesLabel}',
+                      'Map pin (GPS): ${report!.coordinatesLabel}',
                       style: const TextStyle(color: Color(0xFF476457)),
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 4),
+                    const Text(
+                      'No GPS pin — address search only, '
+                      'exact spot not pinned.',
+                      style: TextStyle(color: Color(0xFF476457)),
                     ),
                   ],
                   if (report?.mapPinUrl != null) ...[

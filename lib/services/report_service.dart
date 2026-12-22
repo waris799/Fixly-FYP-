@@ -62,16 +62,46 @@ class RoutingRule {
   }
 }
 
-/// Locality comparison key: only the part before the first comma,
-/// trimmed, single-spaced, lower-cased — so "Model Town, Lahore"
-/// matches a rule for "Model Town". The web admin and the Firestore
-/// rules apply the same rule.
+/// Locality comparison key (T-25, council Q1=A area-first): ONLY
+/// the part before the first comma, trimmed, single-spaced,
+/// lower-cased — so the area-first stored locality
+/// "Model Town, 12 Main Boulevard, Lahore" matches a rule for
+/// "Model Town", and a street-first string never matches an area
+/// rule. Firestore rules compare `split(',')[0].trim().lower()`
+/// with no whitespace collapse, so both stored keys are
+/// canonicalized before writing ([canonicalLocality] here, the
+/// web admin's rule writer there): the first segment stored on
+/// either document is already single-spaced, making the rules
+/// comparison identical to this one.
 String normalizeLocality(String locality) => locality
     .split(',')
     .first
     .trim()
     .replaceAll(RegExp(r'\s+'), ' ')
     .toLowerCase();
+
+/// Stored locality form: every comma segment trimmed and
+/// single-spaced (case preserved, empty segments dropped), capped
+/// at the rules limit of 200 chars. The cap drops trailing
+/// segments first and only hard-truncates when the area segment
+/// alone exceeds the limit, so the routing key (first segment)
+/// survives whenever it fits at all.
+String canonicalLocality(String locality) {
+  final segments = locality
+      .split(',')
+      .map((e) => e.trim().replaceAll(RegExp(r'\s+'), ' '))
+      .where((e) => e.isNotEmpty)
+      .toList();
+  if (segments.isEmpty) return '';
+  var result = segments.first;
+  if (result.length > 200) return result.substring(0, 200).trim();
+  for (final segment in segments.skip(1)) {
+    final candidate = '$result, $segment';
+    if (candidate.length > 200) break;
+    result = candidate;
+  }
+  return result;
+}
 
 int _priorityRank(String priority) => switch (priority) {
   'High' => 0,
@@ -89,19 +119,16 @@ RoutingRule? selectRoutingRule(
   required String locality,
   required String category,
 }) {
-  // Exact street addresses put the street first ("12 Main
-  // Boulevard, Model Town, Lahore"), so a rule matches when ANY
-  // comma segment equals the rule locality, not only the first.
-  final segments = locality
-      .split(',')
-      .map(normalizeLocality)
-      .where((e) => e.isNotEmpty)
-      .toSet();
-  if (segments.isEmpty) return null;
+  // First comma segment ONLY, exactly like firestore.rules
+  // validRouting. Stored localities are area-first (exact street
+  // detail follows the area), so the area rule matches and a
+  // street-named rule can never hijack an area report.
+  final key = normalizeLocality(locality);
+  if (key.isEmpty) return null;
   RoutingRule? best;
   for (final rule in rules) {
     if (!rule.active || rule.category != category) continue;
-    if (!segments.contains(normalizeLocality(rule.locality))) continue;
+    if (normalizeLocality(rule.locality) != key) continue;
     if (rule.department.isEmpty) continue;
     if (best == null ||
         _priorityRank(rule.priority) < _priorityRank(best.priority)) {
@@ -234,7 +261,9 @@ Map<String, dynamic> buildReportDocument({
     // then, which also lands here).
     if (routingRuleId != null) 'routingRuleId': routingRuleId,
     if (routingPriority != null) 'routingPriority': routingPriority,
-    'locality': locality.trim(),
+    // Canonical stored form: single-spaced segments, 200-char cap,
+    // so the rules localityKey comparison matches normalizeLocality.
+    'locality': canonicalLocality(locality),
     // Device GPS when a fix was available; null otherwise. The
     // locality text above stays citizen-editable either way.
     'latitude': latitude,

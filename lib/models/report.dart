@@ -196,17 +196,14 @@ class Report {
   /// Firestore ids are shown as their first six characters, uppercased.
   String get shortId => id.length <= 8 ? id : id.substring(0, 6).toUpperCase();
 
-  /// Google Maps pin URL for the exact GPS position, or an address
-  /// search when only locality text exists. Null when neither.
+  /// Google Maps pin URL for the exact GPS position ONLY (T-25):
+  /// coordinate pin, never a silent address search. Null without
+  /// coordinates — the UI then labels the locality text as an
+  /// address search, not a pin.
   String? get mapPinUrl {
-    if (hasCoordinates) {
-      return 'https://www.google.com/maps/search/?api=1'
-          '&query=$latitude,$longitude';
-    }
-    final place = locationLabel.trim();
-    if (place.isEmpty || place == 'Locality not set') return null;
+    if (!hasCoordinates) return null;
     return 'https://www.google.com/maps/search/?api=1'
-        '&query=${Uri.encodeQueryComponent(place)}';
+        '&query=$latitude,$longitude';
   }
 
   String get title => '$category · $shortId';

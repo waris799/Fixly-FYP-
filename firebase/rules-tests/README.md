@@ -22,7 +22,7 @@ NO_PROXY=localhost FIRESTORE_EMULATOR_HOST=localhost:18085 npm test
 ```
 
 Expected: `RESULT: 134 passed, 0 failed, 134 total` for
-`rules.test.mjs`, then `RESULT: 15 passed, 0 failed, 15 total`
+`rules.test.mjs`, then `RESULT: 23 passed, 0 failed, 23 total`
 for `locality.test.mjs` (`npm test` runs both against the union
 rules; use the same emulator/project for both), with no
 "maximum of 1000 expressions" errors in the output (a deny case
@@ -44,5 +44,5 @@ UUIDs, so risk is accepted; do not use sequential/predictable IDs.
 java -jar cloud-firestore-emulator-v1.19.8.jar --host ::1 --port 18085 --project_id fixly-locality-test
 NO_PROXY=localhost FIRESTORE_EMULATOR_HOST=localhost:18085 npm test
 ```
-Expected: `RESULT: 15 passed, 0 failed, 15 total`.
-Covers locality metadata allowlist/consistency; full matrix on phase2-security-rules.
+Expected: `RESULT: 23 passed, 0 failed, 23 total`.
+Covers locality metadata allowlist/consistency plus T-25 area-first routing CREATE checks (area-first/canonical allow, street-first/double-whitespace deny, category fallback, 200/201-char locality); full matrix on phase2-security-rules.

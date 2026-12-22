@@ -11,6 +11,11 @@ const testEnv = await initializeTestEnvironment({ projectId: 'fixly-locality-tes
 await testEnv.withSecurityRulesDisabled(async (ctx) => {
   await setDoc(doc(ctx.firestore(), 'users/citizen1'),
     { name: 'Citizen One', email: 'c1@fixly.test', role: 'citizen' });
+  // T-25 routing rule: area locality, Pothole -> Sanitation.
+  await setDoc(doc(ctx.firestore(), 'routingRules/ruleArea'),
+    { locality: 'Model Town', category: 'Pothole',
+      department: 'Sanitation', priority: 'High', active: true,
+      createdAt: Timestamp.now() });
 });
 const db = testEnv.authenticatedContext('citizen1', { email: 'c1@fixly.test' }).firestore();
 const now = () => Timestamp.now();
@@ -53,6 +58,23 @@ await check('malformed flag value', { localityVerified: false,
   localitySource: 'citizen-text', gpsFlags: ['bogus'] }, false);
 await check('malformed verified type', { localityVerified: 'yes' }, false);
 await check('unknown extra field', { evil: true }, false);
+// T-25 Q1=A area-first routing CREATE checks (incl. fallback).
+const routed = { department: 'Sanitation', routingRuleId: 'ruleArea',
+  routingPriority: 'High' };
+await check('area-first exact address via routing rule',
+  { ...routed, locality: 'Model Town, 12 Main Boulevard, Lahore' }, true);
+await check('canonical single-spaced area via routing rule',
+  { ...routed, locality: 'Model Town, St #10, Lahore' }, true);
+await check('street-first via area routing rule',
+  { ...routed, locality: '12 Main Boulevard, Model Town, Lahore' }, false);
+await check('double-whitespace stored area via routing rule',
+  { ...routed, locality: 'Model  Town, Lahore' }, false);
+await check('fallback category department no rule', {}, true);
+await check('fallback wrong department no rule',
+  { department: 'Sanitation' }, false);
+await check('locality exactly 200 chars',
+  { locality: 'A'.repeat(200) }, true);
+await check('locality 201 chars', { locality: 'A'.repeat(201) }, false);
 console.log(`RESULT: ${pass} passed, ${fail} failed, ${pass + fail} total`);
 await testEnv.cleanup();
 process.exit(fail ? 1 : 0);

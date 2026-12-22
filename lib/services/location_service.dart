@@ -272,12 +272,14 @@ String? localityFromPlacemarkFields({
   return parts.isEmpty ? null : parts.join(', ');
 }
 
-/// Exact street address from placemark fields: house/street number
-/// (subThoroughfare) + street (thoroughfare) first, then area and
-/// city, so a worker can find the precise place instead of only a
-/// neighbourhood name. Blank/duplicate fields are dropped. The
-/// placemark [name] is used only when it adds detail beyond the
-/// street (Android often repeats the street or a plus-code there).
+/// Exact street address from placemark fields, AREA FIRST
+/// (T-25 Q1=A): area, then house/street number (subThoroughfare)
+/// + street (thoroughfare), then city, so a worker can find the
+/// precise place and the stored locality stays Firestore-rules
+/// compatible (validRouting matches the first comma segment
+/// only). Blank/duplicate fields are dropped. The placemark
+/// [name] is used only when it adds detail beyond the street
+/// (Android often repeats the street or a plus-code there).
 String? exactAddressFromPlacemarkFields({
   String? name,
   String? subThoroughfare,
@@ -293,10 +295,17 @@ String? exactAddressFromPlacemarkFields({
     if (!blank(subThoroughfare)) subThoroughfare!.trim(),
     if (!blank(thoroughfare)) thoroughfare!.trim(),
   ].join(' ');
+  // Area first even when subLocality is blank: fall through
+  // locality -> subAdministrativeArea -> administrativeArea for
+  // the routing segment, street detail follows for the worker.
+  final area = [subLocality, locality, subAdministrativeArea, administrativeArea]
+      .where((e) => !blank(e))
+      .map((e) => e!.trim())
+      .firstOrNull;
   final parts = <String>[
+    if (area != null) area,
     if (street.isNotEmpty) street,
     if (street.isEmpty && !blank(name)) name!.trim(),
-    if (!blank(subLocality)) subLocality!.trim(),
     if (!blank(locality)) locality!.trim(),
     if (blank(locality) && !blank(subAdministrativeArea))
       subAdministrativeArea!.trim(),

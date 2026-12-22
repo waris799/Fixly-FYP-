@@ -51,13 +51,26 @@ function asString(value: unknown): string {
 }
 
 /**
- * Locality comparison key: trimmed, single-spaced, lower-cased, and
- * only the part before the first comma — so a citizen typing
- * "Model Town, Lahore" matches a rule for "Model Town". The mobile
- * app and the Firestore rules apply the same rule.
+ * Locality comparison key (T-25 Q1=A area-first): ONLY the part
+ * before the first comma, trimmed, single-spaced, lower-cased —
+ * so the area-first stored locality "Model Town, 12 Main
+ * Boulevard, Lahore" matches a rule for "Model Town". Firestore
+ * rules compare split(',')[0].trim().lower() with no whitespace
+ * collapse, so both stored keys are canonicalized before writing
+ * (canonicalLocality here, the mobile report writer there): the
+ * first segment on either document is already single-spaced.
  */
 export function normalizeLocality(locality: string): string {
   return locality.split(',')[0].trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/**
+ * Stored routing-rule locality: first comma segment only (the
+ * area), trimmed, single-spaced, case preserved, capped at the
+ * rules limit of 200 chars.
+ */
+export function canonicalLocality(locality: string): string {
+  return locality.split(',')[0].trim().replace(/\s+/g, ' ').slice(0, 200).trim();
 }
 
 export function parseRoutingRule(
@@ -103,7 +116,7 @@ export interface NewRoutingRule {
 
 export async function addRoutingRule(rule: NewRoutingRule): Promise<string> {
   const created = await addDoc(collection(db, 'routingRules'), {
-    locality: rule.locality.trim(),
+    locality: canonicalLocality(rule.locality),
     category: rule.category,
     department: rule.department,
     priority: rule.priority,
