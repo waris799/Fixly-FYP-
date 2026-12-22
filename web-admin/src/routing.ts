@@ -51,17 +51,15 @@ function asString(value: unknown): string {
 }
 
 /**
- * Locality comparison key (T-25 Q1=A area-first): ONLY the part
- * before the first comma, trimmed, single-spaced, lower-cased —
- * so the area-first stored locality "Model Town, 12 Main
- * Boulevard, Lahore" matches a rule for "Model Town". Firestore
- * rules compare split(',')[0].trim().lower() with no whitespace
- * collapse, so both stored keys are canonicalized before writing
- * (canonicalLocality here, the mobile report writer there): the
- * first segment on either document is already single-spaced.
+ * Locality comparison key (T-25 successor Q1=A area-first): ONLY
+ * the part before the first comma, trimmed and lower-cased, with
+ * internal whitespace preserved. This exactly matches Firestore
+ * split(',')[0].trim().lower(); canonicalLocality remains the
+ * writer for new single-spaced rules, while legacy double-space
+ * rules stay visibly distinct instead of appearing routable.
  */
 export function normalizeLocality(locality: string): string {
-  return locality.split(',')[0].trim().replace(/\s+/g, ' ').toLowerCase();
+  return locality.split(',')[0].trim().toLowerCase();
 }
 
 /**

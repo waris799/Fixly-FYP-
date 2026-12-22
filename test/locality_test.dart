@@ -211,42 +211,34 @@ void main() {
       expect(r.verified, isTrue);
     });
   });
-  group('street fallback (Sahiwal field evidence)', () {
-    test('OSM road inserted after area segment', () {
+  group('GPS pin fallback (Sahiwal field evidence)', () {
+    test('known area without street appends exact GPS pin', () {
       expect(
-        exactAddressWithStreetFallback(
+        exactAddressWithGpsPinFallback(
           placemarkAddress: 'Kot Khadim Ali Shah, Sahiwal',
-          osmStreet: '10 Street 10',
-          latitude: 30.6852,
-          longitude: 73.1053,
-        ),
-        'Kot Khadim Ali Shah, 10 Street 10, Sahiwal',
-      );
-    });
-    test('no street anywhere appends exact GPS pin', () {
-      expect(
-        exactAddressWithStreetFallback(
-          placemarkAddress: 'Kot Khadim Ali Shah, Sahiwal',
-          osmStreet: null,
           latitude: 30.6852,
           longitude: 73.1053,
         ),
         'Kot Khadim Ali Shah, Sahiwal, GPS pin 30.68520 73.10530',
       );
     });
-    test('nominatim json street parse, unnamed road null', () {
+    test('missing placemark stays null, never GPS-first locality', () {
       expect(
-        osmStreetFromNominatimJson(
-          '{"address":{"house_number":"10","road":"Street 10",'
-          '"city":"Sahiwal"}}',
+        exactAddressWithGpsPinFallback(
+          placemarkAddress: null,
+          latitude: 30.6852,
+          longitude: 73.1053,
         ),
-        '10 Street 10',
-      );
-      expect(
-        osmStreetFromNominatimJson('{"address":{"city":"Sahiwal"}}'),
         isNull,
       );
-      expect(osmStreetFromNominatimJson('not json'), isNull);
+      expect(
+        exactAddressWithGpsPinFallback(
+          placemarkAddress: '   ',
+          latitude: 30.6852,
+          longitude: 73.1053,
+        ),
+        isNull,
+      );
     });
   });
 }

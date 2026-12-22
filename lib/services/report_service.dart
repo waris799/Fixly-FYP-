@@ -62,23 +62,17 @@ class RoutingRule {
   }
 }
 
-/// Locality comparison key (T-25, council Q1=A area-first): ONLY
-/// the part before the first comma, trimmed, single-spaced,
-/// lower-cased — so the area-first stored locality
-/// "Model Town, 12 Main Boulevard, Lahore" matches a rule for
-/// "Model Town", and a street-first string never matches an area
-/// rule. Firestore rules compare `split(',')[0].trim().lower()`
-/// with no whitespace collapse, so both stored keys are
-/// canonicalized before writing ([canonicalLocality] here, the
-/// web admin's rule writer there): the first segment stored on
-/// either document is already single-spaced, making the rules
-/// comparison identical to this one.
-String normalizeLocality(String locality) => locality
-    .split(',')
-    .first
-    .trim()
-    .replaceAll(RegExp(r'\s+'), ' ')
-    .toLowerCase();
+/// Locality comparison key (T-25 successor, council Q1=A
+/// area-first): ONLY the part before the first comma, trimmed and
+/// lower-cased, with internal whitespace preserved. This is
+/// Firestore-exact: rules compare `split(',')[0].trim().lower()`
+/// and do not collapse spaces. Citizen input is canonicalized
+/// before selection/storage, while a legacy rule stored with a
+/// double space intentionally does not match, so the report falls
+/// back to category routing instead of selecting a rule that
+/// Firestore would deny at CREATE.
+String normalizeLocality(String locality) =>
+    locality.split(',').first.trim().toLowerCase();
 
 /// Stored locality form: every comma segment trimmed and
 /// single-spaced (case preserved, empty segments dropped), capped
@@ -123,7 +117,7 @@ RoutingRule? selectRoutingRule(
   // validRouting. Stored localities are area-first (exact street
   // detail follows the area), so the area rule matches and a
   // street-named rule can never hijack an area report.
-  final key = normalizeLocality(locality);
+  final key = normalizeLocality(canonicalLocality(locality));
   if (key.isEmpty) return null;
   RoutingRule? best;
   for (final rule in rules) {
@@ -638,7 +632,7 @@ class FirebaseReportService implements ReportService {
   }) async {
     try {
       final rule = await _lookupRoutingRule(
-        locality: locality,
+        locality: canonicalLocality(locality),
         category: category,
       );
       final document = buildReportDocument(

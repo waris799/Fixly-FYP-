@@ -218,10 +218,11 @@ void main() {
       active: active,
     );
 
-    test('normalizeLocality ignores city suffix, case and spacing', () {
-      expect(normalizeLocality('  Model   Town , Lahore'), 'model town');
+    test('normalizeLocality is Firestore-exact, preserving spacing', () {
+      expect(normalizeLocality('  Model   Town , Lahore'), 'model   town');
       expect(normalizeLocality('Johar Town'), 'johar town');
       expect(normalizeLocality(''), '');
+      expect(normalizeLocality(', Sahiwal'), '');
     });
 
     test('matching active rule wins over category routing', () {
@@ -822,8 +823,7 @@ void main() {
   // T-25 Q1=A area-first: replaces the obsolete street-first test.
   // Matching is first-comma-segment ONLY, exactly like
   // firestore.rules validRouting.
-  test('area-first exact address matches area rule, street-first does not',
-      () {
+  test('area-first exact address matches area rule, street-first does not', () {
     const rules = [
       RoutingRule(
         id: 'r1',
@@ -855,8 +855,7 @@ void main() {
     );
   });
 
-  test('conflicting priority: area rule wins, street rule never hijacks',
-      () {
+  test('conflicting priority: area rule wins, street rule never hijacks', () {
     const rules = [
       RoutingRule(
         id: 'street-high',
@@ -891,8 +890,7 @@ void main() {
     expect(selected?.id, 'area-high');
   });
 
-  test('manual suffix after area still matches, blank locality does not',
-      () {
+  test('manual suffix after area still matches, blank locality does not', () {
     const rules = [
       RoutingRule(
         id: 'r1',
@@ -921,24 +919,62 @@ void main() {
     );
   });
 
-  test('double whitespace canonicalizes in stored locality and key', () {
-    expect(normalizeLocality('  Model   Town , Lahore'), 'model town');
-    final doc = buildReportDocument(
-      citizenId: 'citizen-1',
-      citizenName: 'Mahad Akbar',
-      category: 'Pothole',
-      locality: '  Model   Town ,  12  Main   Boulevard , Lahore ',
-      description: '',
-      source: 'photo',
-      now: DateTime(2026, 12, 22),
-    );
-    // Stored first segment is single-spaced, so the rules
-    // trim+lower comparison equals normalizeLocality.
-    expect(doc['locality'], 'Model Town, 12 Main Boulevard, Lahore');
-  });
+  test(
+    'double whitespace canonicalizes stored locality, legacy rule falls back',
+    () {
+      expect(normalizeLocality('  Model   Town , Lahore'), 'model   town');
+      const canonicalRule = RoutingRule(
+        id: 'canonical',
+        locality: 'Model Town',
+        category: 'Pothole',
+        department: 'Sanitation',
+        priority: 'High',
+        active: true,
+      );
+      const legacyRule = RoutingRule(
+        id: 'legacy',
+        locality: 'Model  Town',
+        category: 'Pothole',
+        department: 'Sanitation',
+        priority: 'High',
+        active: true,
+      );
+      // Citizen double-space input canonicalizes before selection.
+      expect(
+        selectRoutingRule(
+          const [canonicalRule],
+          locality: '  Model   Town , Lahore',
+          category: 'Pothole',
+        )?.id,
+        'canonical',
+      );
+      // A legacy double-space stored rule must not be selected:
+      // Firestore would deny that routed CREATE, so category
+      // fallback (null here) is the safe result.
+      expect(
+        selectRoutingRule(
+          const [legacyRule],
+          locality: 'Model Town, Lahore',
+          category: 'Pothole',
+        ),
+        isNull,
+      );
+      final doc = buildReportDocument(
+        citizenId: 'citizen-1',
+        citizenName: 'Mahad Akbar',
+        category: 'Pothole',
+        locality: '  Model   Town ,  12  Main   Boulevard , Lahore ',
+        description: '',
+        source: 'photo',
+        now: DateTime(2026, 12, 22),
+      );
+      // Stored first segment is single-spaced, so the Firestore
+      // trim+lower key equals normalizeLocality(stored).
+      expect(doc['locality'], 'Model Town, 12 Main Boulevard, Lahore');
+    },
+  );
 
-  test('200-char limit: trailing segments drop, area segment survives',
-      () {
+  test('200-char limit: trailing segments drop, area segment survives', () {
     final area = 'A' * 50;
     final doc = buildReportDocument(
       citizenId: 'citizen-1',

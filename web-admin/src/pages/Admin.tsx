@@ -14,7 +14,7 @@ import {
 import type { LiveReport } from '../reports';
 import {
   CATEGORY_DEPARTMENTS, REPORT_CATEGORIES, ROUTING_PRIORITIES,
-  addRoutingRule, friendlyRoutingError, normalizeLocality,
+  addRoutingRule, canonicalLocality, friendlyRoutingError, normalizeLocality,
   setRoutingRuleActive, subscribeRoutingRules,
 } from '../routing';
 import type { RoutingPriority, RoutingRule } from '../routing';
@@ -656,7 +656,7 @@ export function LocalityRouting() {
       return;
     }
     const duplicate = activeRules.some((r) =>
-      normalizeLocality(r.locality) === normalizeLocality(name)
+      normalizeLocality(r.locality) === normalizeLocality(canonicalLocality(name))
       && r.category === category);
     if (duplicate) {
       setFormError(

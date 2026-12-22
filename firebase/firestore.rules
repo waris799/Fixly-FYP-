@@ -182,6 +182,7 @@ service cloud.firestore {
         && data.keys().hasAll(['locality', 'category', 'department',
                                'priority', 'active', 'createdAt'])
         && isString(data.locality, 1, 200)
+        && localityKey(data.locality) != ''
         && departmentForCategory(data.category) != ''
         && isDepartment(data.department)
         && data.priority in ['High', 'Normal', 'Low']
@@ -242,6 +243,7 @@ service cloud.firestore {
         && departmentForCategory(data.category) != ''
         && validRouting(data)
         && isString(data.locality, 1, 200)
+        && localityKey(data.locality) != ''
         && isString(data.description, 0, 2000)
         && data.source in ['photo', 'manual', 'dashcam']
         && data.status == 'submitted'

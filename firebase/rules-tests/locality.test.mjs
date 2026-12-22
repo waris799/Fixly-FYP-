@@ -16,6 +16,11 @@ await testEnv.withSecurityRulesDisabled(async (ctx) => {
     { locality: 'Model Town', category: 'Pothole',
       department: 'Sanitation', priority: 'High', active: true,
       createdAt: Timestamp.now() });
+  // Legacy pre-canonicalization rule: internal double space.
+  await setDoc(doc(ctx.firestore(), 'routingRules/ruleLegacy'),
+    { locality: 'Model  Town', category: 'Pothole',
+      department: 'Sanitation', priority: 'High', active: true,
+      createdAt: Timestamp.now() });
 });
 const db = testEnv.authenticatedContext('citizen1', { email: 'c1@fixly.test' }).firestore();
 const now = () => Timestamp.now();
@@ -75,6 +80,11 @@ await check('fallback wrong department no rule',
 await check('locality exactly 200 chars',
   { locality: 'A'.repeat(200) }, true);
 await check('locality 201 chars', { locality: 'A'.repeat(201) }, false);
+await check('blank spaces locality', { locality: '   ' }, false);
+await check('leading comma locality', { locality: ', Sahiwal' }, false);
+await check('legacy double-space rule routed canonical report',
+  { department: 'Sanitation', routingRuleId: 'ruleLegacy',
+    routingPriority: 'High', locality: 'Model Town, Lahore' }, false);
 console.log(`RESULT: ${pass} passed, ${fail} failed, ${pass + fail} total`);
 await testEnv.cleanup();
 process.exit(fail ? 1 : 0);
