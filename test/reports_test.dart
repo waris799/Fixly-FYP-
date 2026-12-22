@@ -867,7 +867,7 @@ void main() {
       wrap(EmployeeTasksScreen(reportService: fake, profile: employee)),
     );
     await tester.pumpAndSettle();
-    expect(find.text('No tasks here yet.'), findsOneWidget);
+    expect(find.text('No assigned tasks yet.'), findsOneWidget);
   });
 
   // T-25 Q1=A area-first: replaces the obsolete street-first test.

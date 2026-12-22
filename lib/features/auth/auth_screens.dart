@@ -13,6 +13,37 @@ export '../../services/auth_service.dart' show UserRole;
 bool _looksLikeEmail(String value) =>
     RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value.trim());
 
+/// Generic, actionable message for a failed email/password login
+/// (S9). It never reveals whether the email or the password was
+/// the problem, and credentials are never logged.
+const String loginFailureMessage =
+    'Sign-in failed. Check your email and password, then try again.';
+
+/// Maps a service sign-in failure to what the user sees. Credential
+/// failures collapse to [loginFailureMessage] so the UI cannot be
+/// used to probe which accounts exist; non-credential failures
+/// (network, role tab, disabled account) keep their actionable
+/// service message.
+String loginFailureMessageFor(String serviceMessage) {
+  final credentialFailure =
+      serviceMessage.startsWith('Incorrect email or password') ||
+      serviceMessage.startsWith('No account found');
+  return credentialFailure ? loginFailureMessage : serviceMessage;
+}
+
+/// Confirm-password validation for registration (S9): null when
+/// [confirmPassword] matches [password], otherwise the error to
+/// show. Comparison is exact — passwords are never trimmed.
+String? confirmPasswordError(String password, String confirmPassword) {
+  if (confirmPassword.isEmpty) {
+    return 'Re-enter your password to confirm it.';
+  }
+  if (confirmPassword != password) {
+    return 'Passwords do not match. Re-enter both passwords.';
+  }
+  return null;
+}
+
 /// Shell for a signed-in [profile], routed by its Firestore role.
 Widget homeForProfile(
   AuthService auth,
@@ -106,10 +137,23 @@ class _SignInScreenState extends State<SignInScreen> {
         ),
       );
     } on AuthException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      // S9: a failed email/password login clears BOTH fields so
+      // neither credential lingers on screen, and shows a generic
+      // actionable error. Credentials are never logged.
+      if (mounted) {
+        setState(() {
+          _emailController.clear();
+          _passwordController.clear();
+          _error = loginFailureMessageFor(e.message);
+        });
+      }
     } catch (_) {
       if (mounted) {
-        setState(() => _error = 'Something went wrong. Please try again.');
+        setState(() {
+          _emailController.clear();
+          _passwordController.clear();
+          _error = loginFailureMessage;
+        });
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -316,8 +360,10 @@ class _SignUpScreenState extends State<SignUpScreen> {
   final _nameController = TextEditingController();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
+  final _confirmPasswordController = TextEditingController();
   bool _busy = false;
   bool _showPassword = false;
+  bool _showConfirmPassword = false;
   String? _error;
 
   @override
@@ -325,6 +371,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
     _nameController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
+    _confirmPasswordController.dispose();
     super.dispose();
   }
 
@@ -344,6 +391,15 @@ class _SignUpScreenState extends State<SignUpScreen> {
       setState(
         () => _error = 'That password is too weak. Use at least 6 characters.',
       );
+      return;
+    }
+    // S9: confirm-password must match before the service is called.
+    final confirmError = confirmPasswordError(
+      password,
+      _confirmPasswordController.text,
+    );
+    if (confirmError != null) {
+      setState(() => _error = confirmError);
       return;
     }
     setState(() {
@@ -427,10 +483,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
               enabled: !_busy,
               obscureText: !_showPassword,
               autofillHints: const [AutofillHints.newPassword],
-              textInputAction: TextInputAction.done,
-              onSubmitted: (_) {
-                if (!_busy) _signUp();
-              },
+              textInputAction: TextInputAction.next,
               onChanged: (_) {
                 if (_error != null) setState(() => _error = null);
               },
@@ -446,6 +499,37 @@ class _SignUpScreenState extends State<SignUpScreen> {
                   ),
                   onPressed: () =>
                       setState(() => _showPassword = !_showPassword),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _confirmPasswordController,
+              enabled: !_busy,
+              obscureText: !_showConfirmPassword,
+              autofillHints: const [AutofillHints.newPassword],
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) {
+                if (!_busy) _signUp();
+              },
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
+              decoration: InputDecoration(
+                labelText: 'Confirm password',
+                prefixIcon: const Icon(Icons.lock_outline),
+                suffixIcon: IconButton(
+                  tooltip: _showConfirmPassword
+                      ? 'Hide confirm password'
+                      : 'Show confirm password',
+                  icon: Icon(
+                    _showConfirmPassword
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                  ),
+                  onPressed: () => setState(
+                    () => _showConfirmPassword = !_showConfirmPassword,
+                  ),
                 ),
               ),
             ),

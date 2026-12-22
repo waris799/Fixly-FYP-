@@ -23,6 +23,7 @@ class FakeAuthService implements AuthService {
   int googleCalls = 0;
 
   int signInCalls = 0;
+  int signUpCalls = 0;
   int signOutCalls = 0;
   String? lastSignUpName;
   String? lastSignUpEmail;
@@ -52,6 +53,7 @@ class FakeAuthService implements AuthService {
     required String email,
     required String password,
   }) async {
+    signUpCalls++;
     lastSignUpName = name;
     lastSignUpEmail = email;
     if (signUpError != null) throw signUpError!;
@@ -208,7 +210,12 @@ void main() {
     await tester.tap(find.text('Sign in'));
     await tester.pumpAndSettle();
     expect(find.text('Could not sign in'), findsOneWidget);
-    expect(find.textContaining('Incorrect email or password'), findsOneWidget);
+    // S9: generic error, and BOTH fields are cleared.
+    expect(find.text(loginFailureMessage), findsOneWidget);
+    expect(find.textContaining('Incorrect email or password'), findsNothing);
+    final fields = tester.widgetList<TextField>(find.byType(TextField));
+    expect(fields.first.controller!.text, isEmpty);
+    expect(fields.last.controller!.text, isEmpty);
     expect(find.byType(SignInScreen), findsOneWidget);
   });
 
@@ -231,6 +238,7 @@ void main() {
     await tester.enterText(find.byType(TextField).at(0), 'Mahad Akbar');
     await tester.enterText(find.byType(TextField).at(1), 'a@b.com');
     await tester.enterText(find.byType(TextField).at(2), 'secret1');
+    await tester.enterText(find.byType(TextField).at(3), 'secret1');
     await tester.tap(find.text('Create account').first);
     await tester.pumpAndSettle();
     expect(fake.lastSignUpName, 'Mahad Akbar');
@@ -247,6 +255,7 @@ void main() {
     await tester.enterText(find.byType(TextField).at(0), 'Mahad Akbar');
     await tester.enterText(find.byType(TextField).at(1), 'a@b.com');
     await tester.enterText(find.byType(TextField).at(2), 'secret1');
+    await tester.enterText(find.byType(TextField).at(3), 'secret1');
     await tester.tap(find.text('Create account').first);
     await tester.pumpAndSettle();
     expect(find.text('Could not create account'), findsOneWidget);
@@ -300,6 +309,87 @@ void main() {
     await tester.pumpAndSettle();
     expect(fake.signOutCalls, 1);
     expect(find.byType(SignInScreen), findsOneWidget);
+  });
+
+  group('S9 password UX helpers', () {
+    test('confirm password must match exactly', () {
+      expect(confirmPasswordError('secret1', 'secret1'), isNull);
+      expect(
+        confirmPasswordError('secret1', 'secret2'),
+        contains('do not match'),
+      );
+      expect(confirmPasswordError('secret1', ''), contains('Re-enter'));
+      // Passwords are never trimmed before comparison.
+      expect(confirmPasswordError('secret1', 'secret1 '), isNotNull);
+    });
+
+    test('credential failures collapse to the generic message', () {
+      expect(
+        loginFailureMessageFor(
+          'Incorrect email or password. Check your details and try again.',
+        ),
+        loginFailureMessage,
+      );
+      expect(
+        loginFailureMessageFor(
+          'No account found for this email. '
+          'Check the email or create an account.',
+        ),
+        loginFailureMessage,
+      );
+      // Non-credential failures keep their actionable message.
+      expect(
+        loginFailureMessageFor(
+          'Network error. Check your connection and try again.',
+        ),
+        contains('Network error'),
+      );
+    });
+  });
+
+  testWidgets('sign-up confirm-password mismatch blocks submit', (
+    tester,
+  ) async {
+    final fake = FakeAuthService();
+    await tester.pumpWidget(wrap(SignUpScreen(authService: fake)));
+    await tester.enterText(find.byType(TextField).at(0), 'Mahad Akbar');
+    await tester.enterText(find.byType(TextField).at(1), 'a@b.com');
+    await tester.enterText(find.byType(TextField).at(2), 'secret1');
+    await tester.enterText(find.byType(TextField).at(3), 'secret2');
+    await tester.tap(find.text('Create account').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Passwords do not match'), findsOneWidget);
+    expect(fake.signUpCalls, 0);
+    expect(find.byType(SignUpScreen), findsOneWidget);
+  });
+
+  group('S1 splash greeting', () {
+    test('greeting depends on returning state', () {
+      expect(splashGreeting(returningUser: false), 'Welcome');
+      expect(splashGreeting(returningUser: true), 'Welcome back');
+    });
+
+    testWidgets('first-time splash welcomes and offers Get started', (
+      tester,
+    ) async {
+      await tester.pumpWidget(wrap(const SplashScreen(returningUser: false)));
+      await tester.pumpAndSettle();
+      expect(find.text('Welcome'), findsOneWidget);
+      expect(find.text('Welcome back'), findsNothing);
+      expect(find.text('Get started'), findsOneWidget);
+    });
+
+    testWidgets('returning splash says Welcome back and Continue', (
+      tester,
+    ) async {
+      await tester.pumpWidget(wrap(const SplashScreen(returningUser: true)));
+      await tester.pumpAndSettle();
+      expect(find.text('Welcome back'), findsOneWidget);
+      expect(find.text('Continue'), findsOneWidget);
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SignInScreen), findsOneWidget);
+    });
   });
 
   testWidgets('splash restores signed-in employee by role', (tester) async {

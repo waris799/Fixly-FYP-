@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -83,6 +84,126 @@ class _EmployeeShellState extends State<EmployeeShell> {
   }
 }
 
+/// Why the employee task list failed to load, as far as the client
+/// can tell. S6: Mahad's iQOO screenshots showed every tab as the
+/// same generic "Tasks unavailable", which hid whether the cause
+/// was live-rules permission, a missing index, network, or a
+/// decoder failure on a legacy document.
+enum EmployeeTasksErrorKind { permission, indexMissing, network, data, unknown }
+
+/// User-facing + diagnostic description of a task-load failure.
+/// Pure value type; see [describeEmployeeTasksError].
+class EmployeeTasksErrorInfo {
+  const EmployeeTasksErrorInfo({
+    required this.kind,
+    required this.message,
+    this.code,
+  });
+
+  final EmployeeTasksErrorKind kind;
+
+  /// Actionable text safe to show the employee.
+  final String message;
+
+  /// Raw Firestore/Firebase error code when available
+  /// (e.g. `permission-denied`), shown in a small diagnostic line
+  /// so a screenshot identifies the failure class.
+  final String? code;
+
+  /// One-line diagnostic for the UI debug line and logs.
+  String get diagnostic =>
+      'Diagnostic: ${kind.name}${code == null ? '' : ' · $code'}';
+}
+
+EmployeeTasksErrorInfo _infoForCode(String code) {
+  return switch (code) {
+    'permission-denied' => const EmployeeTasksErrorInfo(
+      kind: EmployeeTasksErrorKind.permission,
+      code: 'permission-denied',
+      message:
+          'Your account does not have permission to load assigned '
+          'tasks. Ask your department administrator to check your '
+          'employee access, then try again.',
+    ),
+    'unauthenticated' => const EmployeeTasksErrorInfo(
+      kind: EmployeeTasksErrorKind.permission,
+      code: 'unauthenticated',
+      message: 'Your session has expired. Sign in again.',
+    ),
+    'failed-precondition' => const EmployeeTasksErrorInfo(
+      kind: EmployeeTasksErrorKind.indexMissing,
+      code: 'failed-precondition',
+      message:
+          'The task list needs database setup (such as an index) '
+          'that is not ready yet. Share the diagnostic code below '
+          'with your administrator, then try again.',
+    ),
+    'unavailable' ||
+    'deadline-exceeded' ||
+    'cancelled' => EmployeeTasksErrorInfo(
+      kind: EmployeeTasksErrorKind.network,
+      code: code,
+      message:
+          'Could not reach the server. Check your connection '
+          'and try again.',
+    ),
+    _ => EmployeeTasksErrorInfo(
+      kind: EmployeeTasksErrorKind.unknown,
+      code: code,
+      message:
+          'Could not load your tasks. Try again, and share the '
+          'diagnostic code below with your administrator if it '
+          'keeps happening.',
+    ),
+  };
+}
+
+/// Maps a task-stream [error] to an honest, actionable description.
+/// Pure and unit tested. Decoder/type failures (bad casts in
+/// `reportFromDoc` on legacy documents) are distinguished from
+/// permission/index/network failures where the client can tell.
+EmployeeTasksErrorInfo describeEmployeeTasksError(Object error) {
+  if (error is FirebaseException) return _infoForCode(error.code);
+  if (error is ReportException) {
+    final code = error.code;
+    if (code != null) return _infoForCode(code);
+    return EmployeeTasksErrorInfo(
+      kind: switch (error.kind) {
+        ReportErrorKind.permission => EmployeeTasksErrorKind.permission,
+        ReportErrorKind.network => EmployeeTasksErrorKind.network,
+        ReportErrorKind.other => EmployeeTasksErrorKind.unknown,
+      },
+      message: error.message,
+    );
+  }
+  if (error is TypeError || error is FormatException) {
+    return const EmployeeTasksErrorInfo(
+      kind: EmployeeTasksErrorKind.data,
+      message:
+          'Some assigned task data could not be read. Retrying may '
+          'not fix this; share the diagnostic below with your '
+          'administrator.',
+    );
+  }
+  return const EmployeeTasksErrorInfo(
+    kind: EmployeeTasksErrorKind.unknown,
+    message:
+        'Could not load your tasks. Try again, and share the '
+        'diagnostic below with your administrator if it keeps '
+        'happening.',
+  );
+}
+
+/// Honest per-tab empty message: shown only when the task stream
+/// succeeded and that tab genuinely has no tasks. Pure.
+String employeeTasksEmptyMessage(String tab) {
+  return switch (tab) {
+    'In progress' => 'No tasks in progress.',
+    'Completed' => 'No completed tasks yet.',
+    _ => 'No assigned tasks yet.',
+  };
+}
+
 class EmployeeTasksScreen extends StatefulWidget {
   const EmployeeTasksScreen({
     super.key,
@@ -101,32 +222,101 @@ class EmployeeTasksScreen extends StatefulWidget {
 
 class _EmployeeTasksScreenState extends State<EmployeeTasksScreen> {
   String _tab = 'Assigned';
-  int _retryCount = 0;
+
+  /// The live task stream, created once per subscription attempt
+  /// (never in build). Retry replaces it, so StreamBuilder cancels
+  /// the failed subscription and listens to a fresh one.
+  Stream<List<Report>>? _tasksStream;
+
+  /// 1-based subscription attempt; shown in diagnostics so a
+  /// screenshot after Retry is distinguishable from the first load.
+  int _attempt = 0;
+  int _loggedErrorAttempt = 0;
 
   bool get _live => widget.reportService != null && widget.profile != null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_live) _subscribe();
+  }
+
+  @override
+  void didUpdateWidget(EmployeeTasksScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.reportService != widget.reportService ||
+        oldWidget.profile?.uid != widget.profile?.uid) {
+      _attempt = 0;
+      _loggedErrorAttempt = 0;
+      _tasksStream = null;
+      if (_live) _subscribe();
+    }
+  }
+
+  void _subscribe() {
+    _attempt++;
+    _tasksStream = widget.reportService!.watchEmployeeTasks(
+      widget.profile!.uid,
+    );
+  }
+
+  void _retry() {
+    // Fresh stream = fresh Firestore listener, not a setState on
+    // the same failed stream.
+    setState(_subscribe);
+  }
 
   @override
   Widget build(BuildContext context) {
     if (!_live) return _buildMock();
     return StreamBuilder<List<Report>>(
-      key: ValueKey(_retryCount),
-      stream: widget.reportService!.watchEmployeeTasks(widget.profile!.uid),
+      stream: _tasksStream,
       builder: (context, snapshot) {
+        // Waiting covers first load and the gap after Retry: the
+        // previous error is retained in the snapshot while the new
+        // subscription is pending, so check this before hasError.
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return _buildLoading();
+        }
         if (snapshot.hasError) {
-          return _buildLive(
-            const [],
-            error:
-                'Could not load your tasks. '
-                'Check your connection and try again.',
-          );
+          final info = describeEmployeeTasksError(snapshot.error!);
+          if (_loggedErrorAttempt != _attempt) {
+            _loggedErrorAttempt = _attempt;
+            debugPrint(
+              'EmployeeTasks load failed (attempt $_attempt): '
+              '${info.diagnostic} · ${snapshot.error.runtimeType}',
+            );
+          }
+          return _buildLive(const [], error: info);
         }
-        if (!snapshot.hasData) {
-          return const SafeArea(
-            child: Center(child: CircularProgressIndicator()),
-          );
-        }
+        if (!snapshot.hasData) return _buildLoading();
         return _buildLive(snapshot.data!);
       },
+    );
+  }
+
+  Widget _buildLoading() {
+    return SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          _header('Reports assigned to you'),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 48),
+            child: Column(
+              children: [
+                CircularProgressIndicator(),
+                SizedBox(height: 16),
+                Text(
+                  'Loading your tasks…',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: FixlyColors.sub),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -149,12 +339,12 @@ class _EmployeeTasksScreenState extends State<EmployeeTasksScreen> {
   }
 
   Widget _empty() {
-    return const Padding(
-      padding: EdgeInsets.symmetric(vertical: 48),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 48),
       child: Text(
-        'No tasks here yet.',
+        employeeTasksEmptyMessage(_tab),
         textAlign: TextAlign.center,
-        style: TextStyle(color: FixlyColors.sub),
+        style: const TextStyle(color: FixlyColors.sub),
       ),
     );
   }
@@ -189,7 +379,7 @@ class _EmployeeTasksScreenState extends State<EmployeeTasksScreen> {
     );
   }
 
-  Widget _buildLive(List<Report> allTasks, {String? error}) {
+  Widget _buildLive(List<Report> allTasks, {EmployeeTasksErrorInfo? error}) {
     final tasks = allTasks.where((r) => r.status.taskTab == _tab).toList();
     final department = allTasks.isEmpty ? null : allTasks.first.department;
     return SafeArea(
@@ -200,15 +390,19 @@ class _EmployeeTasksScreenState extends State<EmployeeTasksScreen> {
           if (error != null) ...[
             InfoBanner(
               title: 'Tasks unavailable',
-              body: error,
+              body: error.message,
               icon: Icons.error_outline,
               warning: true,
             ),
-            const SizedBox(height: 12),
-            SecondaryButton(
-              label: 'Try again',
-              onPressed: () => setState(() => _retryCount++),
+            const SizedBox(height: 8),
+            Text(
+              '${error.diagnostic} · attempt $_attempt',
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: FixlyColors.sub),
             ),
+            const SizedBox(height: 12),
+            SecondaryButton(label: 'Try again', onPressed: _retry),
           ] else if (tasks.isEmpty)
             _empty()
           else

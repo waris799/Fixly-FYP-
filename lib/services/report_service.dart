@@ -508,20 +508,26 @@ bool reportPayloadMatches(
     final a = existing[field];
     final b = document[field];
     if (field == 'locality' && a is String && b is String) {
-      if (canonicalLocality(a) == canonicalLocality(b)) continue;
+      final stored = canonicalLocality(a);
+      final queued = canonicalLocality(b);
+      if (stored.isNotEmpty && stored == queued) continue;
       // Narrow old-id replay: the first write may have stored the
       // legacy-promoted locality ("Sahiwal") for a queued input
       // whose area segment was empty (", Sahiwal"), while the
       // replay document now canonicalizes that input to ''.
-      // Accept only when the raw queued input legacy-promotes to
-      // exactly the stored locality; every other field still
-      // compares exactly and a different area still mismatches.
+      // Also accept an exact old raw leading-empty locality.
+      // Two empty canonical values alone never match: a stored
+      // ", Sahiwal" must not acknowledge a queued ", Lahore".
       final raw = rawLocality;
       if (raw == null ||
-          canonicalLocality(raw).isNotEmpty ||
-          _legacyPromotedLocality(raw) != canonicalLocality(a)) {
+          queued.isNotEmpty ||
+          canonicalLocality(raw).isNotEmpty) {
         return false;
       }
+      if (a == raw) continue;
+      final promoted = _legacyPromotedLocality(raw);
+      if (promoted.isNotEmpty && stored == promoted) continue;
+      return false;
     } else if (a is List && b is List) {
       if (a.length != b.length) return false;
       for (var i = 0; i < a.length; i++) {
