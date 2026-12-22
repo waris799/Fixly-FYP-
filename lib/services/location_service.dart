@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:geocoding/geocoding.dart' as geo;
 import 'package:geolocator/geolocator.dart';
 
@@ -159,24 +162,76 @@ class GeolocatorLocationService implements LocationService {
 
   @override
   Future<String?> reverseAddress(double latitude, double longitude) async {
+    String? placemarkAddress;
+    bool streetKnown = false;
     try {
       final marks = await geo
           .placemarkFromCoordinates(latitude, longitude)
           .timeout(geocodeTimeLimit);
-      if (marks.isEmpty) return null;
-      final m = marks.first;
-      return exactAddressFromPlacemarkFields(
-        name: m.name,
-        subThoroughfare: m.subThoroughfare,
-        thoroughfare: m.thoroughfare,
-        subLocality: m.subLocality,
-        locality: m.locality,
-        subAdministrativeArea: m.subAdministrativeArea,
-        administrativeArea: m.administrativeArea,
-        postalCode: m.postalCode,
+      if (marks.isNotEmpty) {
+        final m = marks.first;
+        streetKnown =
+            (m.thoroughfare?.trim().isNotEmpty ?? false) ||
+            (m.subThoroughfare?.trim().isNotEmpty ?? false);
+        placemarkAddress = exactAddressFromPlacemarkFields(
+          name: m.name,
+          subThoroughfare: m.subThoroughfare,
+          thoroughfare: m.thoroughfare,
+          subLocality: m.subLocality,
+          locality: m.locality,
+          subAdministrativeArea: m.subAdministrativeArea,
+          administrativeArea: m.administrativeArea,
+          postalCode: m.postalCode,
+        );
+      }
+    } catch (_) {}
+    if (streetKnown && placemarkAddress != null) return placemarkAddress;
+    // Android's geocoder returns no street for much of Sahiwal
+    // (Mahad field evidence: only 'Kot Khadim Ali Shah, Sahiwal').
+    // Fall back to OpenStreetMap for the road/house, and when no
+    // source knows a street name, append the exact GPS pin so the
+    // assigned worker can still find the precise place.
+    final osmStreet = await _osmStreet(latitude, longitude);
+    return exactAddressWithStreetFallback(
+      placemarkAddress: placemarkAddress,
+      osmStreet: osmStreet,
+      latitude: latitude,
+      longitude: longitude,
+    );
+  }
+
+  Future<String?> _osmStreet(double latitude, double longitude) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 4);
+    try {
+      final uri = Uri.https('nominatim.openstreetmap.org', '/reverse', {
+        'format': 'jsonv2',
+        'lat': '$latitude',
+        'lon': '$longitude',
+        'zoom': '18',
+        'addressdetails': '1',
+        'accept-language': 'en',
+      });
+      final request = await client
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 4));
+      request.headers.set(
+        HttpHeaders.userAgentHeader,
+        'FixlyFYP/1.0 (student final-year project)',
       );
+      final response = await request.close().timeout(
+        const Duration(seconds: 4),
+      );
+      if (response.statusCode != 200) return null;
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 4));
+      return osmStreetFromNominatimJson(body);
     } catch (_) {
       return null;
+    } finally {
+      client.close(force: true);
     }
   }
 
@@ -223,6 +278,20 @@ class GeolocatorLocationService implements LocationService {
             administrativeArea: m.administrativeArea,
             postalCode: m.postalCode,
           );
+          final streetKnown =
+              (m.thoroughfare?.trim().isNotEmpty ?? false) ||
+              (m.subThoroughfare?.trim().isNotEmpty ?? false);
+          if (!streetKnown) {
+            exactAddress = exactAddressWithStreetFallback(
+              placemarkAddress: exactAddress,
+              osmStreet: await _osmStreet(
+                position.latitude,
+                position.longitude,
+              ),
+              latitude: position.latitude,
+              longitude: position.longitude,
+            );
+          }
         }
       } catch (_) {
         // Geocoder unavailable/offline: locality stays citizen text.
@@ -316,6 +385,62 @@ String? exactAddressFromPlacemarkFields({
   final seen = <String>{};
   final deduped = parts.where((e) => seen.add(e.toLowerCase())).toList();
   return deduped.isEmpty ? null : deduped.join(', ');
+}
+
+
+/// Street (house + road) from a Nominatim reverse-geocode JSON
+/// body, or null when OSM has no named road there either.
+String? osmStreetFromNominatimJson(String body) {
+  try {
+    final decoded = jsonDecode(body);
+    if (decoded is! Map) return null;
+    final address = decoded['address'];
+    if (address is! Map) return null;
+    String? field(String key) {
+      final value = address[key];
+      return value is String && value.trim().isNotEmpty
+          ? value.trim()
+          : null;
+    }
+
+    final road = field('road') ?? field('pedestrian') ?? field('path');
+    if (road == null) return null;
+    final house = field('house_number');
+    return house == null ? road : '$house $road';
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Area-first exact address when the placemark has no street:
+/// insert the OSM street after the area segment, or append the
+/// exact GPS pin segment when no source knows a street name, so
+/// the assigned worker can find the precise place either way.
+/// First comma segment stays the area (Firestore routing rule).
+String? exactAddressWithStreetFallback({
+  required String? placemarkAddress,
+  required String? osmStreet,
+  required double latitude,
+  required double longitude,
+}) {
+  final pin =
+      'GPS pin ${latitude.toStringAsFixed(5)} '
+      '${longitude.toStringAsFixed(5)}';
+  final base = placemarkAddress?.trim() ?? '';
+  if (base.isEmpty) {
+    return osmStreet == null ? pin : '$osmStreet, $pin';
+  }
+  if (osmStreet == null || osmStreet.trim().isEmpty) {
+    return '$base, $pin';
+  }
+  final segments = base.split(',').map((e) => e.trim()).toList();
+  if (segments.any(
+    (e) => e.toLowerCase() == osmStreet.trim().toLowerCase(),
+  )) {
+    return base;
+  }
+  segments.insert(1, osmStreet.trim());
+  return segments.join(', ');
 }
 
 /// Locality used for routing + its trust state.

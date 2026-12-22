@@ -235,11 +235,15 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     }
     // Preload the model so the status never sits on 'starting'
     // waiting for a first frame that may never arrive.
-    _detection.ensureLoaded().then((loaded) {
-      if (mounted && _detectionAvailable == null) {
-        setState(() => _detectionAvailable = loaded);
-      }
-    }).ignore();
+    _detection
+        .ensureLoaded()
+        .timeout(const Duration(seconds: 15), onTimeout: () => false)
+        .then((loaded) {
+          if (mounted && _detectionAvailable == null) {
+            setState(() => _detectionAvailable = loaded);
+          }
+        })
+        .ignore();
     _startCamera();
   }
 
@@ -247,7 +251,11 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
     if (_starting || _stopping) return;
     _starting = true;
     try {
-      final camera = await openRearCamera();
+      final camera = await openRearCamera().timeout(
+        const Duration(seconds: 10),
+        onTimeout: () =>
+            throw StateError('Camera did not start within 10 seconds.'),
+      );
       if (!mounted || _stopping) {
         await camera.dispose();
         return;
@@ -258,12 +266,11 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
         _error = null;
       });
       await previous?.dispose();
-      // Let the preview surface attach before streaming; starting
-      // the image stream in the same frame can leave a black
-      // preview on some Android devices.
-      await WidgetsBinding.instance.endOfFrame;
-      await Future<void>.delayed(const Duration(milliseconds: 350));
       if (!mounted || _stopping || _controller != camera) return;
+      // Start the stream immediately, exactly like the working
+      // photo CameraPage. The previous 350 ms surface delay left
+      // Mahad's iQOO on a black preview with no frames and status
+      // stuck on 'starting' (field test 2026-12-22 09:15).
       await _startStream(camera);
     } catch (e) {
       if (mounted) {
@@ -278,12 +285,18 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
 
   Future<void> _startStream(CameraController camera) async {
     if (_streaming) return;
+    _framesSeen = 0;
+    // Arm the watchdog BEFORE starting: if startImageStream itself
+    // hangs (never returns), the watchdog must still restart the
+    // camera instead of sitting black on 'starting' forever.
+    _armFrameWatchdog(camera);
     try {
-      await camera.startImageStream(_onFrame);
+      await camera
+          .startImageStream(_onFrame)
+          .timeout(const Duration(seconds: 5));
       _streaming = true;
-      _framesSeen = 0;
-      _armFrameWatchdog(camera);
     } catch (e) {
+      _streaming = false;
       if (mounted) {
         setState(() => _status = 'Camera stream unavailable: $e');
       }
@@ -308,7 +321,10 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
         return;
       }
       _cameraRestarts++;
-      setState(() => _status = 'Restarting camera preview…');
+      setState(() {
+        _error = null;
+        _status = 'Restarting camera preview…';
+      });
       await _stopStream();
       final old = _controller;
       _controller = null;
@@ -636,36 +652,36 @@ class _DashcamLiveScreenState extends State<DashcamLiveScreen>
                 ],
               )
             else if (camera != null && camera.value.isInitialized)
+              // Plain AspectRatio preview, identical to the working
+              // photo CameraPage. The FittedBox/SizedBox wrapper
+              // rendered black/invisible on Mahad's iQOO while the
+              // photo camera preview worked (2026-12-22 field test).
               ClipRRect(
                 borderRadius: BorderRadius.circular(24),
-                child: SizedBox(
-                  height: 420,
-                  width: double.infinity,
-                  child: FittedBox(
-                    fit: BoxFit.cover,
-                    clipBehavior: Clip.hardEdge,
-                    child: SizedBox(
-                      width: camera.value.previewSize?.height ?? 720,
-                      height: camera.value.previewSize?.width ?? 1280,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          CameraPreview(camera),
-                          if (_objects.isNotEmpty)
-                            CustomPaint(
-                              painter: ObjectDetectionPainter(
-                                objects: _objects,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
+                child: AspectRatio(
+                  aspectRatio: 1 / camera.value.aspectRatio,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      CameraPreview(camera),
+                      if (_objects.isNotEmpty)
+                        CustomPaint(
+                          painter: ObjectDetectionPainter(objects: _objects),
+                        ),
+                    ],
                   ),
                 ),
               )
             else
               const RoadPlaceholder(height: 340, borderRadius: 24),
             const SizedBox(height: 16),
+            Text(
+              _framesSeen == 0
+                  ? 'Camera preview starting — no frames yet…'
+                  : 'Camera preview live · $_framesSeen frames received',
+              style: const TextStyle(color: Color(0xFFD1E2D6), fontSize: 14),
+            ),
+            const SizedBox(height: 4),
             Text(
               _detectionAvailable == null
                   ? 'Starting on-device detection…'

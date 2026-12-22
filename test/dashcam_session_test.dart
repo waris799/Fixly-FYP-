@@ -366,7 +366,11 @@ void main() {
     expect(source, contains('_armFrameWatchdog'));
     expect(source, contains('_framesSeen++'));
     expect(source, contains('Restarting camera preview'));
-    expect(source, contains('_detection.ensureLoaded()'));
-    expect(source, contains('height: 420'));
+    expect(source, contains('ensureLoaded()'));
+    // Plain AspectRatio preview like the working photo camera;
+    // the FittedBox wrapper rendered black on the iQOO.
+    expect(source, contains('1 / camera.value.aspectRatio'));
+    expect(source, isNot(contains('FittedBox(')));
+    expect(source, contains('frames received'));
   });
 }

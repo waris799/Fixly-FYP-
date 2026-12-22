@@ -108,20 +108,13 @@ class _LiveCameraPreviewState extends State<LiveCameraPreview>
   Widget build(BuildContext context) {
     final camera = _controller;
     if (camera != null && camera.value.isInitialized) {
+      // Plain AspectRatio preview like CameraPage; the old
+      // FittedBox wrapper rendered black on Mahad's iQOO.
       return ClipRRect(
         borderRadius: BorderRadius.circular(24),
-        child: SizedBox(
-          height: widget.height,
-          width: double.infinity,
-          child: FittedBox(
-            fit: BoxFit.cover,
-            clipBehavior: Clip.hardEdge,
-            child: SizedBox(
-              width: camera.value.previewSize?.height ?? 720,
-              height: camera.value.previewSize?.width ?? 1280,
-              child: CameraPreview(camera),
-            ),
-          ),
+        child: AspectRatio(
+          aspectRatio: 1 / camera.value.aspectRatio,
+          child: CameraPreview(camera),
         ),
       );
     }
