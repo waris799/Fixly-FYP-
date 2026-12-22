@@ -71,8 +71,8 @@ void main() {
     '07-report-details': ReportDetailsScreen(report: mockReports[1]),
     '08-employee-tasks': const EmployeeShell(),
     '09-task-details': TaskDetailsScreen(task: mockTasks.first),
-    '10-camera-permission': const CameraPermissionScreen(),
-    '11-location-permission': const LocationPermissionScreen(),
+    // T-28: 10/11 permission goldens removed; 09 kept for now.
+
     '12-permission-recovery': const PermissionRecoveryScreen(),
     '13-waiting-gps': const DashcamWaitingGpsScreen(),
     '14-offline-ready': const DashcamOfflineReadyScreen(),
